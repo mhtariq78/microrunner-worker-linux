@@ -3,7 +3,7 @@ use std::{fs, io::{self,Read}, path::{Path,PathBuf}, process::{Command,Stdio},
 
 const BUDGET: Duration = Duration::from_secs(8);
 const MAX_INFO: u64 = 256;
-const TEMPLATE: &str = "{{.Host.Security.Rootless}}|{{.Host.CgroupVersion}}|{{.Host.Arch}}";
+const TEMPLATE: &str = "{{.Host.Security.Rootless}}|{{.Host.CgroupsVersion}}|{{.Host.Arch}}";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Probe {
