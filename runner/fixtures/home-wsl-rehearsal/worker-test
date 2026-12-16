@@ -1,0 +1,25 @@
+set -eu
+[ "$(id -u)" = 10001 ]
+export XDG_RUNTIME_DIR=/run/user/10001
+p=/usr/local/libexec/microrunner-wsl-review
+cd "$p"
+sha256sum -c SHA256SUMS
+report=$(./microrunner-podman probe)
+printf '%s\n' "$report"
+case "$report" in *'"state":"available_unverified"'*'"qualified":false'*) ;; *) exit 2;; esac
+printf 'rootless report: '
+timeout 12 podman --remote=false info --format '{{.Host.Security.Rootless}}|{{.Host.CgroupsVersion}}|{{.Host.CgroupManager}}|{{.Store.GraphDriverName}}'
+token="mr-podman-proof-$(date +%s)-$$"
+tag="localhost/$token:test"
+if podman --remote=false image exists "$tag"; then exit 3; else [ "$?" = 1 ] || exit 3; fi
+cleanup() {
+  podman --remote=false rm -f --ignore "$token" >/dev/null 2>&1 || :
+  podman --remote=false image rm "$tag" >/dev/null 2>&1 || :
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+image=$(timeout 30 podman --remote=false import "$p/rootless-fixture.tar" "$tag")
+case "$image" in sha256:*) ;; *) printf '%s\n' "Unexpected local image identifier"; exit 4;; esac
+timeout 25 podman --remote=false run --pull=never --rm --name "$token" --read-only --network=none --user=65532:65532 --cap-drop=all --security-opt=no-new-privileges --cgroup-parent "$1" --memory=64m --pids-limit=32 --cgroupns=private --entrypoint /proof "$image"
+echo 'COLD_START_FIXTURE_PASSED'
+# end

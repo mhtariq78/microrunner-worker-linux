@@ -1,0 +1,48 @@
+#!/bin/sh
+set -efu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[ "$#" = 0 ] && [ "$(id -u)" = 0 ] && [ "$(id -u mrjob)" = 10001 ] && [ "$(id -g mrjob)" = 10001 ]
+asset=/usr/local/libexec/microrunner-wsl-review
+for f in "$asset" "$asset/worker-test" "$asset/microrunner-podman" "$asset/rootless-fixture.tar" "$asset/SHA256SUMS"; do
+  [ ! -L "$f" ] && [ "$(stat -c '%u:%g' "$f")" = 0:0 ]
+done
+cd "$asset"
+sha256sum -c SHA256SUMS
+cd /
+[ ! -L /run/user ] && [ ! -L /run/user/10001 ]
+if [ ! -e /run/user ]; then install -d -m 0755 -o 0 -g 0 /run/user; fi
+[ "$(stat -c '%u:%g:%a' /run/user)" = 0:0:755 ]
+if [ ! -e /run/user/10001 ]; then
+  install -d -m 0700 -o 10001 -g 10001 /run/user/10001
+  echo COLD_RUNTIME_DIRECTORY_CREATED
+else
+  echo RUNTIME_DIRECTORY_REUSED
+fi
+[ "$(stat -c '%u:%g:%a' /run/user/10001)" = 10001:10001:700 ]
+# Initialize the rootless Podman namespace before entering the disposable job group.
+# Its idle namespace keeper must not become part of the fixture's cleanup boundary.
+p=$(su -s /bin/sh mrjob -c 'XDG_RUNTIME_DIR=/run/user/10001 /usr/local/libexec/microrunner-wsl-review/microrunner-podman probe')
+case "$p" in *'"state":"available_unverified"'*'"qualified":false'*) ;; *) echo WSL_ROOTLESS_INIT_BLOCKED >&2; exit 2;; esac
+base=/sys/fs/cgroup
+for c in memory pids; do grep -qw "$c" "$base/cgroup.subtree_control"; done
+n=mr-wsl-rehearsal-$(date +%s)-$$
+g="$base/$n"
+[ ! -e "$g" ]; mkdir "$g"
+cleanup() { rmdir "$g/manager" "$g/containers" "$g" 2>/dev/null || :; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+printf '%s\n' '+memory +pids' > "$g/cgroup.subtree_control"
+printf '%s\n' '268435456' > "$g/memory.max"
+printf '%s\n' '96' > "$g/pids.max"
+mkdir "$g/manager" "$g/containers"
+printf '%s\n' '+memory +pids' > "$g/containers/cgroup.subtree_control"
+chown 10001:10001 "$g" "$g/cgroup.procs" "$g/cgroup.subtree_control" "$g/cgroup.threads" "$g/manager/cgroup.procs" "$g/containers" "$g/containers/cgroup.procs" "$g/containers/cgroup.subtree_control" "$g/containers/cgroup.threads"
+sh -c 'echo "$$" > "$1/manager/cgroup.procs"; exec su -s /bin/sh mrjob -c "/bin/sh /usr/local/libexec/microrunner-wsl-review/worker-test /$2/containers"' _ "$g" "$n"
+tries=0
+while [ -d "$g" ] && [ "$tries" -lt 15 ]; do
+    cleanup
+    if [ -d "$g" ]; then sleep 1; fi
+    tries=$((tries+1))
+done
+[ ! -e "$g" ]
+echo WSL_REHEARSAL_LIMITS_AND_CLEANUP_OK
