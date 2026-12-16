@@ -1,0 +1,24 @@
+{
+  "name": "microrunner-worker-desktop-v2",
+  "private": true,
+  "version": "0.2.0-alpha.12",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "tauri": "tauri",
+    "dev": "vite",
+    "preview": "vite preview",
+    "test": "node --test src/call-routes.test.js src/channel-settings.test.js src/private-test-preferences.test.js src/service-lane-details.test.js",
+    "test:ui": "npm run build && node tests/ui-smoke.cjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "vue": "^3.5.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "@vitejs/plugin-vue": "^5.2.0",
+    "playwright": "^1.66.0",
+    "vite": "^6.4.0"
+  }
+}

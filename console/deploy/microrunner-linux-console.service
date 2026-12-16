@@ -1,0 +1,31 @@
+# Install only in the dedicated Debian appliance; keep tty2 as recovery.
+[Unit]
+Description=MicroRunner-Linux local worker console
+After=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+ConditionPathExists=/dev/tty1
+StartLimitIntervalSec=30
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=microrunner
+ExecStart=/usr/local/bin/microrunner-linux
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+Environment=TERM=linux
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

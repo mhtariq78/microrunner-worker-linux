@@ -1,0 +1,597 @@
+<script setup>
+import {computed,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue';
+import {worker} from './worker-api.js';
+import {browserPreview} from './linux-bridge.js';
+import {groupCloudflareProfiles} from './call-routes.js';
+import {loadChannels,saveChannels,removeChannels,legacyChannels,channelHealth} from './channel-settings.js';
+import ChannelEditor from './ChannelEditor.vue';
+import WorkerSettings from './WorkerSettings.vue';
+import EnrollmentLease from './EnrollmentLease.vue';
+import ServiceRuntime from './ServiceRuntime.vue';
+import ServiceLaneDetails from './ServiceLaneDetails.vue';
+import PrivateTestPreferences from './PrivateTestPreferences.vue';
+import brand from './assets/road-runner.png';
+import ServicePerformance from './ServicePerformance.vue';
+import SystemIndicators from './SystemIndicators.vue';
+import HeaderAction from './HeaderAction.vue';
+import {version as appVersion} from '../package.json';
+const buildId=__WORKER_BUILD_ID__;
+const tabs=['Overview','Pairing','Services & agreement','Network','Jobs & history','Service Performance','System Indicators','Health & diagnostics','Runtime','Settings','About'];
+const menuLabel={'Overview':'Overview','Pairing':'Connection','Services & agreement':'Agreements','Network':'Network','Jobs & history':'Jobs & history','Service Performance':'Performance','System Indicators':'System','Health & diagnostics':'Diagnostics','Runtime':'Runtime','Settings':'Settings','About':'About'};
+const paneMeta={
+ Overview:['Overview','Your worker, at a glance.'],
+ Pairing:['Connect to Kamaji','Link this device and manage its enrollment lease.'],
+ 'Services & agreement':['Service hosting agreements','Choose what to offer; Kamaji checks eligibility.'],
+ Network:['Network','Manage tunnel profiles and their service channels.'],
+ 'Jobs & history':['Jobs & history','Run checks and review activity on this device.'],
+ 'Service Performance':['Service performance','Review run counts and timing by service.'],
+ 'System Indicators':['System indicators','Device and connection trends from this session (up to 15 minutes).'],
+ 'Health & diagnostics':['Health & diagnostics','Review network, resource and Worker measurements.'],
+ Runtime:['Service runtime','Preferences require verified readiness and do not authorize execution.'],
+ Settings:['Worker settings','Contact details save automatically on this device.'],
+ About:['About','Product and installed build information.'],
+};
+const runtimePanel=ref(null);
+const navGroups=[{label:'WORKSPACE',items:tabs.slice(0,5)},{label:'OBSERVABILITY',items:tabs.slice(5,8)},{label:'PREFERENCES',items:tabs.slice(8)}];
+const navIcons=[
+'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+'M8 7h9l-3-3 M16 17H7l3 3 M17 7l-3 3 M7 17l3-3',
+'M9 4H5v17h14V4h-4 M9 3h6v4H9z M8 13l3 3 5-6',
+'M12 3v6 M5 21v-6h14v6 M5 18h14 M9 9h6v6H9z',
+'M5 4h14v17H5z M8 8h8 M8 12h8 M8 16h5',
+'M4 20h17 M7 16V9 M12 16V4 M17 16v-5',
+'M3 12h4l3-7 4 14 3-7h4',
+'M12 3l9 5v8l-9 5-9-5V8z M12 8v5 M12 16v1',
+'M4 5h16v5H4z M4 14h16v5H4z M8 7v1 M8 16v1',
+'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
+'M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18 M12 11v6 M12 7v.1'
+];
+const lastUpdated=ref(null), refreshing=ref(false);
+const updatedLabel=computed(()=>lastUpdated.value?lastUpdated.value.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}):'Awaiting first update');
+const selectedCount=computed(()=>serviceRows.value.filter(row=>row.enabled).length);
+const agreedCount=computed(()=>serviceRows.value.filter(row=>row.agreed).length);
+const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open the desktop app to load live worker information.',tab:'Health & diagnostics',action:'Open diagnostics'}:!linked.value?{title:'Connect this worker',detail:'Link your device to Kamaji to review available services.',tab:'Pairing',action:'Set up connection'}:!agreedCount.value?{title:'Review your hosting agreement',detail:'Choose the services you want to offer and save your selections.',tab:'Services & agreement',action:'Review agreements'}:{title:'Review network readiness',detail:'Check connection and route evidence before accepting customer traffic.',tab:'Network',action:'Review network'});
+
+const networkView=ref('Saved profiles');
+const tab=ref(tabs[0]), snap=shallowRef(null), error=ref(''), busy=ref(false);
+const operatorProfile=ref({worker_name:'',operator_name:'',email:'',phone:'',city:'',country:'',site:'',address:''});
+const connectionFields=[['worker_name','Worker display name',96],['operator_name','Operator name',96],['phone','Contact number',48],['city','City',80],['country','Country',80],['site','Site label',96],['address','Address',400]];
+const initialLease=ref(false), initialUnit=ref('months'), initialAmount=ref(1), initialOnExpiry=ref('notify_and_relink');
+const initialMax=computed(()=>initialUnit.value==='years'?3:36);
+const showConnectionCode=ref(false), email=ref(''), code=ref(''), provider=ref('tailscale_funnel'), filter=ref('');
+const profileId=ref(null), description=ref(''), endpoint=ref(''), providerEntry=ref(''), removeCandidate=ref(null), profileOutcome=ref('');
+const cloudflareSetup=computed(()=>provider.value==='cloudflare');
+const chosenConnector=ref(null), lifecycleConfirm=ref(''), lifecycleDialog=ref(null);
+const confirmations=Object.freeze({
+ cloudflare:'Start the Cloudflare connector for this profile? Confirm its configured origin points only to the dedicated worker endpoint, never a portal, admin panel or unrelated local service.',
+ tailscale:'Start a dedicated embedded Tailscale node? You will still have to approve this device in your browser. It does not publish any traffic on its own.',
+ publish:'Publish the isolated Tailscale Funnel proof? Only the fixed proof page is public. It stays open until you stop it or the connection ends.'
+});
+async function confirmLifecycle(){
+ if(!lifecycleDialog.value?.open||busy.value)return;
+ const act=lifecycleConfirm.value,id=chosenConnector.value;
+ closeLifecycle();
+ const selected=profileRows.value.find(row=>row.id===id);
+ if(act==='cloudflare'&&selected&&canConnect(selected)) await run(()=>worker.startCloudflare(id));
+ if(act==='tailscale'&&(selected?canConnect(selected):id===null&&canEnrollUnbound.value)) await run(()=>worker.startTailscale(id));
+ if(act==='publish'&&allow('embedded_tailscale')&&linked.value&&tsRuntime.value?.publish_available&&id===(tsRuntime.value?.profile_id??null)&&(!id||selected)) await run(()=>worker.publishTailscaleProof(id));
+}
+const cap=(key)=>snap.value?.capabilities?.[key]===true;
+const allow=(key)=>!busy.value && cap(key);
+const value=(v,fallback='Not measured')=>v ?? fallback;
+const checkinLabel=computed(()=>{
+ const stamp=snap.value?.health?.last_heartbeat;
+ if(!stamp)return 'Not verified yet';
+ const parsed=new Date(stamp);
+ return Number.isNaN(parsed.getTime())?stamp:parsed.toLocaleString();
+});
+const connectionStatus=computed(()=>linked.value?'Linked to Kamaji':value(snap.value?.pairing?.status,'Not linked'));
+const jobRows=computed(()=>{
+ const lines=(snap.value?.jobs?.history??'').split(/\r?\n/), query=filter.value.trim().toLowerCase();
+ const rows=[];
+ for(let i=0;i<lines.length;i++){
+  const line=lines[i]; if(!line.trim()||/^  (Job|Site) /.test(line))continue;
+  const id=/^  (Job|Site) /.test(lines[i+1]??'')?lines[++i].trim().split(' ')[1]:'';
+  if(query&&!String(line+' '+id).toLowerCase().includes(query))continue;
+  const event=line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)  (.+?)  (.+)$/);
+  rows.push({time:event?.[1]??'',service:event?.[2]??'',status:event?.[3]??line,id});
+ }
+ return rows;
+});
+const serviceRows=computed(()=>snap.value?.services?.rows ?? []);
+const eligibilityFilter=ref('all'), agreementFilter=ref('all'), serviceSearch=ref('');
+const filteredServices=computed(()=>{
+ const terms=serviceSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ return serviceRows.value.filter(row=>{
+  if(row.attribute_errors?.length)return true;
+  if(eligibilityFilter.value==='eligible'&&row.eligible!==true)return false;
+  if(eligibilityFilter.value==='non-eligible'&&row.eligible!==false)return false;
+  if(agreementFilter.value==='opted'&&!row.enabled)return false;
+  if(agreementFilter.value==='non-opted'&&row.enabled)return false;
+  if(agreementFilter.value==='agreed'&&!row.agreed)return false;
+  const key=(row.label+' '+row.id).toLowerCase().replace(/[-_]+/g,' ');
+  return terms.every(term=>key.includes(term.replace(/[-_]+/g,' ')));
+ });
+});
+
+const services= computed(()=>snap.value?.services);
+const servicePaths=shallowRef({});
+const attributePicker=ref(null),attributePickerErrors=ref({});
+async function readServicePaths(){
+ if(tab.value!=='Services & agreement')return;
+ try{
+  const result=await worker.settings({action:'snapshot'});
+  if(tab.value==='Services & agreement'&&!attributePicker.value)servicePaths.value=result?.service_paths??{};
+ }catch{}
+}
+async function chooseServicePath(id){
+ if(attributePicker.value||busy.value||services.value?.busy)return;
+ attributePicker.value=id;
+ attributePickerErrors.value={...attributePickerErrors.value,[id]:''};
+ try{
+  const result=await worker.settings({action:'pick_service_path',service:id});
+  servicePaths.value=result?.service_paths??{};
+ }catch(e){attributePickerErrors.value={...attributePickerErrors.value,[id]:String(e?.message??e)};}
+ finally{attributePicker.value=null;}
+}
+watch(tab,()=>{void readServicePaths();});
+ const agreementRuntime=shallowRef(null), agreementRuntimeLoading=ref(false);
+let agreementRuntimeEpoch=0;
+async function readAgreementRuntime(){
+ if(tab.value!=='Services & agreement'||agreementRuntimeLoading.value)return;
+ const epoch=agreementRuntimeEpoch;
+ agreementRuntimeLoading.value=true;
+ try {
+  const result=await worker.runtimeSnapshot();
+  if(tab.value==='Services & agreement'&&epoch===agreementRuntimeEpoch)agreementRuntime.value=result;
+ }catch{if(epoch===agreementRuntimeEpoch)agreementRuntime.value=null;}
+ finally{if(epoch===agreementRuntimeEpoch)agreementRuntimeLoading.value=false;}
+}
+watch([tab,()=>snap.value?.pairing?.worker_id],()=>{
+ agreementRuntimeEpoch++;agreementRuntime.value=null;agreementRuntimeLoading.value=false;
+ void readAgreementRuntime();
+});
+const linked=computed(()=>snap.value?.pairing?.linked===true);
+const leaseNotice=ref(false), leaseStatus=shallowRef(null);
+const workerId=computed(()=>snap.value?.pairing?.worker_id??null);
+const leaseExpiry=computed(()=>leaseStatus.value?.expires_at>0?new Date(leaseStatus.value.expires_at*1000).toLocaleString():workerId.value?'Not verified':'Not linked');
+let leaseTimer, previousLease=null, dismissedLease='';
+function readLeaseNotice(view){
+ if(!view||!Number.isSafeInteger(view.revision)||!Number.isSafeInteger(view.expires_at)||!Number.isSafeInteger(view.server_time))return;
+ if(previousLease&&(view.revision<previousLease.revision||
+   view.revision===previousLease.revision&&view.server_time<previousLease.server_time))return;
+ previousLease=view; leaseStatus.value=view;
+ clearTimeout(leaseTimer);
+ const tag=view.revision+':'+view.expires_at;
+ leaseNotice.value=!view.active&&view.on_expiry==='notify_and_relink'&&tag!==dismissedLease;
+ if(view.active)leaseTimer=setTimeout(checkLeaseNotice,Math.min(2147483000,Math.max(1500,(view.expires_at-view.server_time)*1000+1000)));
+}
+async function checkLeaseNotice(){
+ const id=workerId.value;if(!id)return;
+ try{const view=await worker.enrollmentLease({action:'status'});if(id===workerId.value)readLeaseNotice(view)}
+ catch{if(id===workerId.value&&previousLease?.active){clearTimeout(leaseTimer);leaseTimer=setTimeout(checkLeaseNotice,60000);}}
+}
+function dismissLeaseNotice(){
+ if(previousLease)dismissedLease=previousLease.revision+':'+previousLease.expires_at;
+ leaseNotice.value=false;
+}
+watch([workerId,linked],([id],[old])=>{
+ if(id!==old){clearTimeout(leaseTimer);previousLease=null;leaseStatus.value=null;leaseNotice.value=false;dismissedLease='';}
+ if(id)void checkLeaseNotice();
+});
+const canRefreshServices=computed(()=>allow('services')&&linked.value&&!services.value?.busy&&!services.value?.dirty);
+let openAgreementRefresh=false;
+watch([tab,linked,busy],()=>{
+ if(!['Services & agreement','Service Performance'].includes(tab.value)||!linked.value){openAgreementRefresh=false;return;}
+ if(openAgreementRefresh||!canRefreshServices.value)return;
+ openAgreementRefresh=true;
+ void run(worker.refreshServices);
+});
+const listedProfiles=computed(()=>(snap.value?.network?.profiles ?? []).filter(p=>p.provider===provider.value));
+const cfProfiles=computed(()=>groupCloudflareProfiles((snap.value?.network?.profiles ?? []).filter(p=>p.provider==='cloudflare'),cfRuntime.value?.profile_id));
+const profileRows=computed(()=>provider.value==='cloudflare'?cfProfiles.value.profiles:listedProfiles.value);
+const cfGroup=computed(()=>cfProfiles.value.primary);
+const groupRuntime=computed(()=>cfGroup.value?ownRuntime(cfGroup.value):null);
+const channelVersion=ref(0), channelProfileId=ref(null);
+const selectedChannelProfile=computed(()=>profileRows.value.find(row=>row.id===channelProfileId.value)??profileRows.value[0]??null);
+const draftChannelProfile=computed(()=>profileRows.value.find(row=>row.id===profileId.value)??null);
+const channelKey=(provider,id)=>provider+':'+id;
+function channelsFor(row){
+ void channelVersion.value;
+ const fallback=legacyChannels(snap.value?.network?.profiles??[],cfGroup.value?.id,row.id);
+ return loadChannels(window.localStorage,channelKey(row.provider,row.id),fallback);
+}
+
+const settingsTunnels=()=> (snap.value?.network?.profiles??[]).filter(row=>row.endpoint && row.id)
+ .map(row=>({provider:row.provider,endpoint:row.endpoint,channels:channelsFor(row)}))
+ .filter((row,i,all)=>all.findIndex(other=>other.provider===row.provider&&other.endpoint===row.endpoint)===i)
+ .slice(0,8);
+function applySettingsChannels(doc){
+ for(const profile of snap.value?.network?.profiles??[]){
+   const selected=doc.tunnels?.find(t=>t.provider===profile.provider&&t.endpoint===profile.endpoint);
+   if(selected)try{saveChannels(window.localStorage,channelKey(profile.provider,profile.id),selected.channels)}catch{}
+ }
+ channelVersion.value++;
+}
+
+function routeFacts(row,channel){
+ const network=snap.value?.network;
+ return channelHealth(channel,{managed:row.provider==='cloudflare'&&cfGroup.value?.id===row.id,running:ownRuntime(row)?.running===true,
+  reports:network?.streaming_routes,acknowledged:network?.streaming_reported===true,customerRoutes:network?.customer_routes,
+  privateMode:network?.managed_call_runtime==='private_running'});
+}
+function persistChannels(row,items){
+ if(!row || !canMutateChannels.value || row.id!==selectedChannelProfile.value?.id || row.provider!==provider.value)return false;
+ try {
+  saveChannels(window.localStorage,channelKey(row.provider,row.id),items);
+  channelVersion.value++;
+  profileOutcome.value='Service channels saved.';
+  return true;
+ } catch { return false; }
+}
+const tsRuntime=computed(()=>snap.value?.network?.tailscale);
+const cfRuntime=computed(()=>snap.value?.network?.cloudflare);
+const providerTransition=computed(()=>[cfRuntime.value,tsRuntime.value].some(state=>
+ state?.running||state?.starting||state?.retrying||state?.reconnecting||state?.startup_pending||
+ state?.approval_available||state?.publish_available||/^(starting|connecting|reconnecting)\b/i.test(state?.status??'')));
+const channelLock=computed(()=>{
+ if(networkView.value!=='Saved profiles')return 'Finish or cancel the profile form to change channels.';
+ if(!selectedChannelProfile.value)return 'Save a tunnel profile before adding channels.';
+ if(providerTransition.value||lifecycleConfirm.value)return 'Stop all connections and wait for them to settle before changing channels.';
+ if(!allow('tunnel_profiles'))return 'Channel changes are temporarily unavailable.';
+ return '';
+});
+const canMutateChannels=computed(()=>!channelLock.value);
+const activeConnections=computed(()=>[tsRuntime.value,cfRuntime.value].filter(runtime=>runtime?.running===true).length);
+const canEnrollUnbound=computed(()=>allow('embedded_tailscale')&&linked.value&&!tsRuntime.value?.running&&!tsRuntime.value?.startup_pending&&!profileRows.value.length);
+const runtimeFor=(row)=>row.provider==='cloudflare'?cfRuntime.value:tsRuntime.value;
+const ownRuntime=(row)=>runtimeFor(row)?.profile_id===row.id ? runtimeFor(row):null;
+const ownActive=(row)=>ownRuntime(row)?.running===true || ownRuntime(row)?.retrying===true;
+const funnelOrigin=(row)=>/^https:\/\/[a-z0-9.-]+\.ts\.net$/.test(row.endpoint);
+const canConnect=(row)=>linked.value&&!runtimeFor(row)?.running&&!runtimeFor(row)?.retrying&&(row.provider==='cloudflare'?allow('cloudflare_connector'):allow('embedded_tailscale')&&funnelOrigin(row)&&!tsRuntime.value?.startup_pending);
+function clearLifecycle(){lifecycleConfirm.value='';chosenConnector.value=null;}
+function closeLifecycle(){lifecycleDialog.value?.close();}
+function confirmProfile(action,id=null){
+ if(lifecycleDialog.value?.open)return;
+ chosenConnector.value=id;removeCandidate.value=null;lifecycleConfirm.value=action;
+ lifecycleDialog.value?.showModal();
+}
+const confirmLabel=computed(()=>profileRows.value.find(row=>row.id===chosenConnector.value)?.description);
+function rowState(row){
+ const state=ownRuntime(row);
+ if(row.provider==='tailscale_funnel'&&!funnelOrigin(row))return 'Use the node HTTPS address on port 443';
+ if(state?.retrying)return 'Reconnecting';
+ if(state?.proof_open)return 'Proof listening';
+ if(state?.running)return state.approval_available?'Approval needed':'Running';
+ if(state?.error_phase || (row.provider==='cloudflare'&&state?.status?.includes('error')))return 'Connection error';
+ return runtimeFor(row)?.running?'Another profile is running':'Not running';
+}
+let snapshotGeneration=0;
+async function run(action,quiet=false){
+ if(quiet){
+  if(busy.value||refreshing.value)return;
+  refreshing.value=true;const generation=snapshotGeneration;
+  try{const result=await action();if(!busy.value&&generation===snapshotGeneration){snap.value=result;lastUpdated.value=new Date();}}
+  catch{if(!snap.value)error.value='Unable to reach the worker. Open the desktop app or check Diagnostics.';}
+  finally{refreshing.value=false;}
+  return;
+ }
+ if(busy.value)return;
+ busy.value=true;snapshotGeneration++;error.value='';
+ try{snap.value=await action();lastUpdated.value=new Date();return true;}
+ catch{error.value='This action could not be completed. Check the worker connection in Diagnostics, then try again.';return false;}
+ finally{busy.value=false;}
+}
+async function stageAgreement(row,event){
+ const box=event.target;
+ if(!await run(()=>worker.stageService(row.id,box.checked)))box.checked=row.enabled;
+}
+async function sendConnection(){
+ if(!allow('pairing'))return;
+ const profile={...operatorProfile.value,email:email.value.trim()};
+ if(initialLease.value&&(!Number.isInteger(initialAmount.value)||initialAmount.value<1||initialAmount.value>initialMax.value))return;
+ const requestedLease=initialLease.value?{unit:initialUnit.value,amount:initialAmount.value,on_expiry:initialOnExpiry.value}:null;
+ try {
+   const state=await worker.settings({action:'snapshot'});
+   await worker.settings({action:'update',doc:{...state.doc,profile}});
+   if(await run(()=>worker.requestPairingEmail(profile.email,profile,requestedLease)))showConnectionCode.value=true;
+ }catch(e){error.value=String(e?.message??e);}
+}
+watch(tab,async next=>{
+ if(next!=='Pairing'||operatorProfile.value.worker_name||email.value)return;
+ try{const p=(await worker.settings({action:'snapshot'})).doc.profile;if(tab.value==='Pairing'&&!operatorProfile.value.worker_name&&!email.value){operatorProfile.value=p;email.value=p.email}}catch{}
+});
+function sendPair(){ if(!allow('pairing'))return; const v=code.value.trim(); code.value=''; return run(()=>worker.verifyPairingCode(v)); }
+function resetProfile(){profileId.value=null;description.value='';endpoint.value='';providerEntry.value='';removeCandidate.value=null;}
+function changeProvider(){resetProfile();channelProfileId.value=null;networkView.value='Saved profiles';profileOutcome.value='';clearLifecycle();}
+function editProfile(row){networkView.value='Edit profile';profileId.value=row.id;description.value=row.description;endpoint.value=row.endpoint;providerEntry.value='';removeCandidate.value=null;profileOutcome.value='';}
+async function saveProfile(){
+ if(!allow('tunnel_profiles'))return;
+ const active=provider.value;
+ const editing=profileId.value;
+ const oldIds=new Set(listedProfiles.value.map(p=>p.id));
+ const entry=providerEntry.value.trim();providerEntry.value='';
+ const data={provider:active,description:description.value.trim(),endpoint:endpoint.value.trim(),...(profileId.value?{profile_id:profileId.value}:{}),...(active==='cloudflare' && entry?{provider_entry:entry}:{})};
+ profileOutcome.value='';
+ if(await run(()=>worker.saveTunnelProfile(data))){
+  channelProfileId.value=editing??listedProfiles.value.find(p=>!oldIds.has(p.id))?.id??null;
+  resetProfile();profileOutcome.value='Connection saved. This does not verify the routes.';networkView.value='Saved profiles';
+ }
+}
+async function removeProfile(){
+ if(!removeCandidate.value||!allow('tunnel_profiles')||providerTransition.value||lifecycleConfirm.value)return;
+ const id=removeCandidate.value.id;profileOutcome.value='';
+ if(await run(()=>worker.removeTunnelProfile(provider.value,id))){try{removeChannels(window.localStorage,channelKey(provider.value,id));}catch{} channelVersion.value++;resetProfile();profileOutcome.value='Profile removed on this device.';}
+}
+function switchNetwork(name){networkView.value=name;closeLifecycle();removeCandidate.value=null;if(name==='Edit profile')resetProfile();}
+function switchTab(name){tab.value=name;code.value='';providerEntry.value='';removeCandidate.value=null;closeLifecycle();}
+let timer;onMounted(()=>{run(worker.snapshot);timer=setInterval(()=>{run(worker.snapshot,true);void readAgreementRuntime()},5000);});
+onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
+</script>
+<template>
+<a class="skip-link" href="#worker-content">Skip to worker content</a>
+<div class="worker-shell">
+<aside class="worker-sidebar">
+ <div class="brand-lockup"><img :src="brand" class="brand-logo" alt="" width="36" height="36"><span class="brand">MicroRunner-Linux<small>WORKER CONSOLE <b>V3</b></small></span></div>
+ <nav class="worker-nav" aria-label="Worker sections">
+  <div v-for="group in navGroups" :key="group.label" class="nav-group">
+   <p class="nav-group-label">{{group.label}}</p>
+   <button v-for="entry in group.items" :key="entry" type="button" :aria-label="menuLabel[entry]??entry" :aria-current="entry===tab?'page':undefined" aria-controls="worker-content" @click="switchTab(entry)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navIcons[tabs.indexOf(entry)]" /></svg><span>{{menuLabel[entry]??entry}}</span><span v-if="entry==='Services & agreement'&&services?.dirty" class="nav-dot" aria-label="Unsaved changes"></span></button>
+  </div>
+ </nav>
+ <div class="sidebar-footer"><span class="connection-dot" :class="{connected:linked}"></span><div><strong>{{linked?'Kamaji connected':'Not connected'}}</strong><small>Local worker workspace</small></div></div>
+</aside>
+<div class="workspace">
+ <header class="workspace-header">
+  <div class="pane-title"><h1 id="worker-section-title">{{paneMeta[tab][0]}}</h1><p>{{paneMeta[tab][1]}}</p></div>
+  <div class="pane-header-tools">
+   <HeaderAction v-if="tab==='Overview'" label="Refresh worker" :disabled="busy" @click="run(worker.refresh)"/>
+   <HeaderAction v-if="tab==='Pairing'&&linked" label="Check connection" :disabled="busy||snap?.pairing?.busy" @click="run(worker.refresh)"/>
+  <div v-if="tab==='Services & agreement'" class="agreement-actions" role="group" aria-label="Agreement actions">
+   <button class="secondary" type="button" aria-label="Refresh services" title="Refresh services" :disabled="!canRefreshServices" @click="run(worker.refreshServices)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6 M20 4v7h-7"/></svg></button>
+   <button type="button" aria-label="Save agreement" title="Save agreement" :disabled="!allow('services')||!linked||!services?.dirty||services?.busy||!!attributePicker" @click="run(worker.saveServiceAgreement)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h12l3 3v13H4V4h1 M8 4v6h8V4 M8 20v-6h8v6"/></svg></button>
+   <button class="secondary" type="button" aria-label="Discard edits" title="Discard edits" :disabled="!allow('services')||!services?.dirty||services?.busy" @click="run(worker.discardServiceEdits)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 4 10l5 5 M4 10h11a5 5 0 0 1 0 10h-2"/></svg></button>
+  </div>
+   <HeaderAction v-if="tab==='Jobs & history'" label="Refresh job history" :disabled="busy" @click="run(worker.refreshJobHistory)"/>
+   <label v-if="tab==='Jobs & history'" class="job-filter"><span class="sr-only">Filter jobs</span><input v-model="filter" type="search" placeholder="Filter jobs"></label>
+   <HeaderAction v-if="tab==='Health & diagnostics'" label="Refresh health" :disabled="busy" @click="run(worker.refresh)"/>
+   <HeaderAction v-if="tab==='Runtime'" label="Refresh runtime status" :disabled="!runtimePanel||runtimePanel.busy" @click="runtimePanel.refresh()"/>
+   <template v-if="tab==='Network'">
+    <label class="provider-setting"><span class="sr-only">Tunnel provider</span><select v-model="provider" @change="changeProvider"><option value="tailscale_funnel">Tailscale Funnel</option><option value="cloudflare">Cloudflare Tunnel</option></select></label>
+    <HeaderAction v-if="networkView==='Connection'" label="Check registration" :disabled="!allow('tunnel_status')" @click="run(worker.refreshTunnel)"/>
+   </template>
+   <div class="sync-state" role="status"><span class="connection-dot" :class="{connected:!!snap}"></span>{{busy?'Working…':refreshing?'Syncing…':snap?'Updated '+updatedLabel:'Waiting for worker'}}</div>
+  </div>
+ </header>
+<p v-if="browserPreview" class="note" role="status">Local UI preview · recorded diagnostics · no Kamaji connection</p>
+<main :class="{'job-history-workspace':tab==='Jobs & history'}" id="worker-content" tabindex="-1" aria-labelledby="worker-section-title" :aria-busy="busy">
+
+<section v-if="tab==='Overview'" class="overview-panel">
+ <div class="metric-grid">
+  <article class="metric-card"><span class="metric-label">KAMAJI CONNECTION</span><strong :class="{ 'positive-text':linked }">{{snap?(linked?'Connected':'Not linked'):'Awaiting data'}}</strong><p>{{value(snap?.pairing?.status,'Waiting for the desktop worker')}}</p></article>
+  <article class="metric-card"><span class="metric-label">HOSTING AGREEMENTS</span><strong>{{snap?agreedCount:'\u2014'}} <small>confirmed</small></strong><p>{{selectedCount}} selected locally &middot; {{serviceRows.length}} available</p></article>
+  <article class="metric-card"><span class="metric-label">TUNNEL CONNECTIONS</span><strong>{{snap?activeConnections:'\u2014'}} <small>active</small></strong><p>Connection state; public routes require verification.</p></article>
+ </div>
+ <article class="next-step"><div class="next-step-icon" aria-hidden="true">&#8599;</div><div><p class="eyebrow">NEXT STEP</p><h3>{{nextStep.title}}</h3><p>{{nextStep.detail}}</p></div><button type="button" @click="switchTab(nextStep.tab)">{{nextStep.action}} <span aria-hidden="true">&#8594;</span></button></article>
+ <div class="overview-grid"><article class="surface"><div class="surface-heading"><h3>Worker identity</h3><span class="pill">Local device</span></div><div class="row"><strong>Worker ID</strong><code>{{value(snap?.pairing?.worker_id,'Not linked')}}</code></div><div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div><div class="row"><strong>Lease expiry</strong><span>{{leaseExpiry}}</span></div><div class="actions"><button class="secondary" type="button" @click="switchTab('Pairing')">Manage connection &#8594;</button></div></article>
+ <article class="surface"><div class="surface-heading"><h3>Route evidence</h3><span class="pill">Reported status</span></div><p class="route-evidence">{{value(snap?.network?.status,'No verified route information yet.')}}</p><p class="note">An active connector alone does not confirm customer reachability.</p><p v-if="snap?.network?.tailscale?.error_phase" class="note" role="status">{{snap.network.tailscale.status}}</p><div class="actions"><button class="secondary" type="button" @click="switchTab('Network')">Inspect network &#8594;</button></div></article></div>
+</section>
+<section v-if="tab==='Pairing'" class="content-sized">
+ <div class="row"><strong>Connection</strong><span role="status">{{connectionStatus}}</span></div>
+ <div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div>
+ <EnrollmentLease v-if="linked || leaseStatus" :key="workerId" @checked="readLeaseNotice"/>
+ <p v-if="!linked && snap?.pairing?.pending" class="note">Kamaji is waiting for Admin approval. Leave the app open to check automatically.</p>
+ <template v-else-if="!linked && cap('pairing')">
+  <p class="lead">Enter the device admin’s details. We’ll send a verification code to their email before Kamaji reviews the request.</p>
+  <form v-if="!showConnectionCode" class="fields" @submit.prevent="sendConnection()">
+   <label v-for="[key,label,max] of connectionFields.slice(0,2)" :key="key"><span>{{label}}</span><input v-model="operatorProfile[key]" :maxlength="max" required></label>
+   <label><span>Operator email</span><input v-model="email" type="email" maxlength="254" required></label>
+   <details><summary>Optional contact details</summary><label v-for="[key,label,max] of connectionFields.slice(2)" :key="key"><span>{{label}}</span><input v-model="operatorProfile[key]" :maxlength="max"></label></details>
+   <details class="initial-lease"><summary>Request an enrollment lease (optional)</summary>
+    <label class="choice"><input type="checkbox" v-model="initialLease"> Include a lease request</label>
+    <template v-if="initialLease">
+     <p class="note">Kamaji asks an admin to approve your requested duration. This does not grant an enrollment or extend an existing lease.</p>
+     <div class="initial-lease-fields">
+      <label><span>Requested duration</span><input v-model.number="initialAmount" type="number" min="1" :max="initialMax" required></label>
+      <label><span>Requested unit</span><select v-model="initialUnit" @change="initialAmount=1"><option value="months">Months</option><option value="years">Years</option></select></label>
+      <label><span>Requested action on expiry</span><select v-model="initialOnExpiry"><option value="notify_and_relink">Notify and require re-link</option><option value="relink">Require re-link only</option></select></label>
+     </div>
+    </template>
+   </details>
+   <div class="actions"><button :disabled="!allow('pairing')||snap?.pairing?.busy">Send verification code</button>
+    <button class="secondary" type="button" @click="showConnectionCode=true">I already have a code</button></div>
+  </form>
+  <form v-else class="fields" @submit.prevent="sendPair">
+   <label><span>One-time code</span><input v-model="code" maxlength="128" type="text" spellcheck="false" autocapitalize="none" autocomplete="one-time-code" required></label>
+   <div class="actions"><button :disabled="!allow('pairing')||snap?.pairing?.busy">Verify code</button>
+    <button class="secondary" type="button" @click="showConnectionCode=false">Back to contact details</button></div>
+  </form>
+  <details><summary>Other ways to connect</summary><p>For an Admin helping you directly. This legacy option does not verify the operator email.</p>
+   <button type="button" :disabled="!allow('pairing')||snap?.pairing?.busy" @click="run(worker.requestAutoEnrollment)">Request Admin enrollment</button>
+  </details>
+ </template>
+ <div v-if="snap?.pairing?.pending && snap?.pairing?.approval_code" class="row"><div><strong>Kamaji approval code</strong><small class="item-sub">Use this code for the same Worker ID in your Kamaji admin panel.</small></div><code>{{snap.pairing.approval_code}}</code></div>
+</section>
+<section v-if="tab==='Services & agreement'" class="agreements-panel">
+ <div class="agreement-grid">
+  <div v-if="serviceRows.length" class="agreement-filters" role="group" aria-label="Filter services">
+   <label><span>Eligibility</span><select v-model="eligibilityFilter"><option value="all">All eligibility</option><option value="eligible">Eligible</option><option value="non-eligible">Non-Eligible</option></select></label>
+   <label><span>Agreement</span><select v-model="agreementFilter"><option value="all">All agreements</option><option value="opted">Selected locally</option><option value="non-opted">Not selected</option><option value="agreed">Confirmed by Kamaji</option></select></label>
+   <label><span>Search service</span><input v-model="serviceSearch" type="search" maxlength="100" placeholder="Name or service ID"></label>
+  </div>
+  <div v-if="serviceRows.length" class="agreement-list-scroll" tabindex="0" role="region" aria-label="Service agreements">
+   <table class="agreement-table">
+    <thead><tr><th scope="col">Service</th><th scope="col">Hosting</th></tr></thead>
+    <tbody>
+     <tr v-for="row in filteredServices" :key="row.id" :class="{'service-attributes-invalid':row.attribute_errors?.length||attributePickerErrors[row.id]}">
+      <td><strong>{{row.label ?? row.id}}</strong><small class="item-sub">{{row.eligible ? 'Eligible' : 'Non-Eligible'}} · {{row.state}}<template v-if="row.agreed"> · Saved with Kamaji</template></small><small class="item-sub">{{value(row.reason,'No qualification evidence provided')}}</small><ServiceLaneDetails v-if="!row.eligible" :row="row" :runtime="agreementRuntime" :loading="agreementRuntimeLoading"/>
+       <details v-if="row.required_attributes?.includes('storage_folder')" class="service-attributes" :open="row.attribute_errors?.length||undefined">
+        <summary>Service attributes · storage folder</summary>
+        <small class="item-sub">{{servicePaths[row.id]||'No folder applied'}}</small>
+        <button type="button" class="secondary" :disabled="!!attributePicker||busy||services?.busy" @click="chooseServicePath(row.id)">Choose and apply folder</button>
+       </details>
+       <button v-if="row.id==='web-hosting-service-static'" type="button" class="secondary" :disabled="busy||services?.busy||!linked" @click="run(()=>worker.retestStaticService())">Retest service</button>
+       <p v-if="attributePickerErrors[row.id]" class="service-attribute-issue" role="alert">{{attributePickerErrors[row.id]}}</p>
+       <p v-for="issue in row.attribute_errors??[]" :key="issue" class="service-attribute-issue" role="alert">{{issue}}</p>
+      </td>
+      <td><label :title="'Select '+(row.label??row.id)+' for hosting'"><input type="checkbox" :checked="row.enabled" :aria-label="'Select '+(row.label??row.id)+' for hosting'" :disabled="!allow('services')||!linked||!row.adjustable" @change="stageAgreement(row,$event)"> <span aria-hidden="true">Select</span></label></td>
+     </tr>
+     <tr v-if="!filteredServices.length"><td colspan="2">No matching services. Clear search or change filters.</td></tr>
+    </tbody>
+   </table>
+  </div>
+  <p v-if="serviceRows.length" class="note agreement-count" role="status">{{filteredServices.length}} of {{serviceRows.length}} services</p>
+ </div>
+ <p v-if="services?.dirty" class="note">Review these changes before saving. Unchecked services marked “Saved with Kamaji” stay agreed until you save.</p>
+ <p v-if="!linked" class="note">A current Kamaji connection is required. {{snap?.pairing?.status}} <button type="button" class="secondary" @click="switchTab('Pairing')">Open Connection</button></p>
+ <p class="note" role="status">{{services?.status}}</p>
+ <p v-if="linked&&!services?.busy&&services?.known&&!serviceRows.length">Kamaji did not list any services for this worker.</p>
+ <PrivateTestPreferences/>
+</section>
+<section v-if="tab==='Service Performance'" class="performance-pane"><ServicePerformance :runs="snap?.runs ?? null" :catalog="serviceRows" /></section>
+<section v-if="tab==='System Indicators'" class="system-pane"><SystemIndicators :snapshot="snap" /></section>
+<section v-if="tab==='Network'" class="network-panel">
+ <div class="network-tools">
+  <div class="network-switcher" role="group" aria-label="Tunnel views">
+   <button v-for="view in ['Connection','Saved profiles']" :key="view" type="button" class="secondary" :aria-pressed="networkView===view" @click="switchNetwork(view)">{{view}}</button>
+  </div>
+ </div>
+ <datalist id="known-channel-services"><option v-for="service in serviceRows" :key="service.id" :value="service.id">{{service.label}}</option></datalist>
+ <div v-if="networkView==='Connection'" class="network-view">
+  <div class="row"><div><strong>VPS route</strong><small class="item-sub tunnel-status">{{value(snap?.network?.status,'Not verified')}} · Direct HTTPS: {{value(snap?.network?.direct_status,'Not assessed')}}</small></div></div>
+ <div v-if="provider==='cloudflare'">
+  <div class="row"><strong>Cloudflare connector</strong><span class="pill" :class="{good:snap?.network?.cloudflare?.running}">{{snap?.network?.cloudflare?.running?'Running':'Not running'}}</span></div>
+  <p class="note">{{value(snap?.network?.cloudflare?.status,'Not checked')}}</p>
+  <p class="note">Open the saved tunnel profile to see its service routes, or Diagnostics for its proof endpoint.</p>
+  <p v-if="!cap('cloudflare_connector')" class="note">The verified Cloudflare companion is not available in this worker package.</p>
+ </div>
+ <div v-else>
+  <div class="row"><strong>Embedded Tailscale node</strong><span class="pill" :class="{good:snap?.network?.tailscale?.running}">{{snap?.network?.tailscale?.proof_open?'Proof listening':snap?.network?.tailscale?.running?'Running':'Not running'}}</span></div>
+  <p class="note tunnel-status" role="status">{{value(snap?.network?.tailscale?.status,'Not checked')}}</p>
+  <p class="note">On app start, a matching saved node can publish only the proof. Stop node pauses it for this app session.</p>
+  <div class="actions">
+   <button v-if="!profileRows.length" type="button" :disabled="!canEnrollUnbound" @click="confirmProfile('tailscale')">Start device enrollment</button>
+   <template v-if="!tsRuntime?.profile_id">
+    <button v-if="tsRuntime?.approval_available" type="button" class="secondary" :disabled="!allow('embedded_tailscale')" @click="run(()=>worker.approvalTailscale(null))">Open device approval</button>
+    <button v-if="tsRuntime?.publish_available" type="button" :disabled="!allow('embedded_tailscale')" @click="confirmProfile('publish')">Publish proof</button>
+    <button v-if="tsRuntime?.running||tsRuntime?.startup_pending" type="button" class="secondary" :disabled="!allow('embedded_tailscale')" @click="run(()=>worker.stopTailscale(null))">Stop node</button>
+   </template>
+  </div>
+  <p v-if="!cap('embedded_tailscale')" class="note">The verified Tailscale companion is not available in this worker package.</p>
+ </div>
+ </div>
+ <form v-else-if="networkView==='Edit profile'" class="fields inline-form" @submit.prevent="saveProfile">
+  <div class="channel-form-scroll">
+  <h3>{{cloudflareSetup?'Cloudflare Tunnel setup':(profileId?'Edit profile':'New profile')}}</h3>
+  <p v-if="cloudflareSetup" class="note">In Cloudflare, add a Published application for your subdomain. Point it only at the dedicated worker endpoint. Never use the admin panel as the origin.</p>
+  <label><span>Profile name</span><input v-model="description" maxlength="64" required></label>
+  <label><span>Public HTTPS endpoint</span><input v-model="endpoint" type="url" maxlength="256" :placeholder="cloudflareSetup?'https://mr-worker.yourdomain.com':undefined" :aria-describedby="cloudflareSetup?'cloudflare-endpoint-help':undefined" required><small v-if="cloudflareSetup" id="cloudflare-endpoint-help" class="note">The public hostname from Cloudflare, not the local address. No port or path.</small></label>
+  <label v-if="cloudflareSetup"><span>Tunnel token or Windows setup command</span><input v-model="providerEntry" type="password" maxlength="4200" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="cloudflare-token-help" :required="!profileId"><small id="cloudflare-token-help" class="note">Paste the token or the copied cloudflared.exe service install command. The worker extracts the token without running the command or installing a Windows service. {{profileId?'Leave blank to keep the saved token.':''}}</small></label>
+  <ChannelEditor :rows="draftChannelProfile?channelsFor(draftChannelProfile):[]" :lock="channelLock" />
+  </div>
+  <div class="actions"><button :disabled="!allow('tunnel_profiles')">{{profileId?'Update profile':'Save new profile'}}</button><button class="secondary" type="button" @click="switchNetwork('Saved profiles')">Cancel</button></div>
+ </form>
+ <div v-else class="network-view">
+ <div class="row"><strong>{{profileRows.length}} saved {{profileRows.length===1?'profile':'profiles'}}</strong><button type="button" :disabled="!allow('tunnel_profiles')" @click="switchNetwork('Edit profile')">New profile</button></div>
+ <p v-if="profileOutcome" role="status">{{profileOutcome}}</p>
+ <p v-if="!profileRows.length">No saved profiles reported for this provider.</p>
+ <div v-if="profileRows.length" class="data-list profile-list" aria-label="Saved tunnel profiles" tabindex="0">
+  <div v-for="row in profileRows" :key="row.id" role="group" :aria-label="row.description+' tunnel profile'">
+  <div class="row profile-row">
+   <div class="profile-summary"><strong>{{cfGroup?.id===row.id && row.description.toLowerCase()==='cloudflare worker proof'?'MicroRunner Cloudflare tunnel':row.description}}</strong><small class="item-sub">{{row.endpoint}}</small>
+    <small class="item-sub" :class="{'good':ownActive(row)}">{{rowState(row)}}</small>
+    <small v-if="ownRuntime(row)?.status" class="item-sub">{{ownRuntime(row).status}}</small>
+   </div>
+   <div class="actions profile-actions">
+    <button v-if="!ownActive(row)" type="button" :disabled="!canConnect(row)" @click="confirmProfile(row.provider==='cloudflare'?'cloudflare':'tailscale',row.id)">Connect</button>
+    <button v-if="!ownActive(row)&&row.provider==='tailscale_funnel'" type="button" :disabled="!canConnect(row)" title="Connect and publish only the isolated public proof once the node is approved" @click="run(()=>worker.startTailscale(row.id,true))">Connect &amp; publish proof</button>
+    <template v-if="ownActive(row)&&row.provider==='tailscale_funnel'">
+     <button v-if="tsRuntime?.approval_available" type="button" class="secondary" :disabled="!allow('embedded_tailscale')" @click="run(()=>worker.approvalTailscale(row.id))">Approve device</button>
+     <button v-if="tsRuntime?.publish_available" type="button" :disabled="!allow('embedded_tailscale')" @click="confirmProfile('publish',row.id)">Publish proof</button>
+    </template>
+    <button v-if="ownActive(row)" class="secondary" type="button" :disabled="busy" @click="run(()=>row.provider==='cloudflare'?worker.stopCloudflare(row.id):worker.stopTailscale(row.id))">Stop</button>
+    <button class="secondary" :disabled="!allow('tunnel_profiles')||ownActive(row)" type="button" @click="editProfile(row)">Edit</button>
+    <button class="secondary danger" :disabled="!allow('tunnel_profiles')||providerTransition||lifecycleConfirm" type="button" @click="removeCandidate=row">Remove</button>
+   </div>
+  </div>
+  </div>
+ </div>
+ <ChannelEditor :key="selectedChannelProfile?.id??'no-profile'"
+  :rows="selectedChannelProfile?channelsFor(selectedChannelProfile):[]"
+  :lock="channelLock"
+  :facts="selectedChannelProfile?channel=>routeFacts(selectedChannelProfile,channel):undefined"
+  :persist="items=>persistChannels(selectedChannelProfile,items)">
+  <label v-if="profileRows.length>1" class="channel-profile-setting"><span class="sr-only">Service channels for</span><select :value="selectedChannelProfile?.id" @change="channelProfileId=$event.target.value">
+   <option v-for="row in profileRows" :key="row.id" :value="row.id">{{row.description}}</option>
+  </select></label>
+ </ChannelEditor>
+ <p v-if="selectedChannelProfile&&cfGroup?.id===selectedChannelProfile.id&&ownActive(selectedChannelProfile)&&snap?.network?.managed_call_runtime==='private_running'" class="note">Call runtime started automatically in private mode.</p>
+ <div v-if="selectedChannelProfile&&cfGroup?.id===selectedChannelProfile.id" class="actions"><button type="button" class="secondary" @click="switchTab('Health & diagnostics')">Tunnel diagnostics</button></div>
+ <div v-if="provider==='tailscale_funnel'&&tsRuntime?.error_phase&&!tsRuntime?.profile_id" class="note" role="status">{{tsRuntime.status}}</div>
+ <div v-if="removeCandidate" class="sample">
+  <p>Remove local profile <strong>{{removeCandidate.description}}</strong>? This cannot be undone.</p><div class="actions"><button type="button" :disabled="!allow('tunnel_profiles')||providerTransition||lifecycleConfirm" @click="removeProfile">Confirm remove</button><button class="secondary" type="button" @click="removeCandidate=null">Cancel</button></div>
+ </div>
+ </div>
+ <Teleport to="body">
+  <dialog ref="lifecycleDialog" class="worker-modal" aria-labelledby="tunnel-confirm-title" aria-describedby="tunnel-confirm-detail" @close="clearLifecycle">
+   <h3 id="tunnel-confirm-title">{{lifecycleConfirm==='publish'?'Publish tunnel proof?':'Connect tunnel?'}}</h3>
+   <p v-if="confirmLabel"><strong>{{confirmLabel}}</strong></p>
+   <p id="tunnel-confirm-detail">{{confirmations[lifecycleConfirm]}}</p>
+   <div class="actions"><button type="button" class="secondary" autofocus @click="closeLifecycle">Cancel</button><button type="button" :disabled="busy" @click="confirmLifecycle">Continue</button></div>
+  </dialog>
+ </Teleport>
+</section>
+<section v-if="tab==='Jobs & history'" class="jobs-panel">
+ <div class="job-toolbar" role="group" aria-label="Job controls">
+  <button type="button" :disabled="!allow('jobs')||snap?.jobs?.busy" @click="run(()=>worker.startJob('local_self_test'))">Local self-test</button>
+  <button type="button" :disabled="!allow('jobs')||!snap?.pairing?.linked||snap?.jobs?.busy" @click="run(()=>worker.startJob('kamaji_pilot'))">Start Kamaji pilot</button>
+  <button type="button" class="secondary" :disabled="!allow('jobs')||!snap?.jobs?.stoppable" @click="run(worker.pauseJobs)">Pause new jobs</button>
+  <div class="job-private-tools" role="group" aria-label="Private pilot jobs">
+   <button type="button" class="secondary" title="Private standalone test fixtures for PNG, CSV and RGB" :disabled="!allow('jobs')||!linked||snap?.jobs?.busy" @click="run(()=>worker.startJob('private_jobs'))">Private fixtures</button>
+   <button type="button" class="secondary" title="Private Kamaji test grant required; text only" :disabled="!allow('jobs')||!linked||snap?.jobs?.busy" @click="run(()=>worker.startJob('private_chat'))">Text chat pilot</button>
+  </div>
+ </div>
+ <div class="job-log-grid" tabindex="0" role="region" aria-label="Scrollable job history">
+  <table class="job-log-table" aria-label="Job history events">
+   <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Job / site ID</th></tr></thead>
+   <tbody>
+    <tr v-for="(entry,index) in jobRows" :key="index" class="job-log-row"><td><time v-if="entry.time" :datetime="entry.time">{{entry.time.replace('T',' ').slice(0,-1)}}</time><template v-else>â€”</template></td><td>{{entry.service||'â€”'}}</td><td>{{entry.status}}</td><td>{{entry.id||'â€”'}}</td></tr>
+    <tr v-if="!jobRows.length"><td colspan="4">No reported jobs match this filter.</td></tr>
+   </tbody>
+  </table>
+ </div>
+ <p class="note" role="status">{{snap?.jobs?.status}}</p>
+</section>
+<section v-if="tab==='Health & diagnostics'" class="diagnostics-pane">
+ <div class="diagnostics-grid">
+  <article class="monitor-tile"><h2>Local resources</h2><p>{{value(snap?.health?.local)}}</p></article>
+  <article class="monitor-tile"><h2>Kamaji</h2><p>{{connectionStatus}}</p><p class="note">Last verified check-in: {{checkinLabel}}</p></article>
+  <dl class="diagnostic-counters">
+   <div class="monitor-tile"><dt>Uptime</dt><dd>{{snap?.health?.uptime_seconds==null?'Not measured':snap.health.uptime_seconds+' s'}}</dd></div>
+   <div class="monitor-tile"><dt>Accepted jobs</dt><dd>{{value(snap?.health?.accepted_jobs)}}</dd></div>
+   <div class="monitor-tile"><dt>Errors</dt><dd>{{value(snap?.health?.errors)}}</dd></div>
+  </dl>
+  <article class="monitor-tile proof-tile">
+   <h2>Cloudflare proof endpoint</h2>
+   <template v-if="cfGroup">
+    <p>{{cfGroup.endpoint}}/microrunner-cloudflare-proof</p>
+    <p class="note">{{groupRuntime?.status??'Connector not running. Public reachability is not verified.'}}</p>
+    <p class="note">{{snap?.network?.streaming_reported?'Kamaji acknowledged the last route-health report.':'No route-health acknowledgement yet.'}}</p>
+   </template>
+   <p v-else class="note">No Cloudflare proof endpoint configured.</p>
+  </article>
+ </div>
+</section>
+<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" @preferences-updated="run(worker.snapshot,true)"/></section>
+<section v-if="tab==='Settings'">
+ <WorkerSettings :snapshot="()=>worker.settings({action:'snapshot'})" :execute="worker.settings" :channel-export="settingsTunnels" @opened="applySettingsChannels"/>
+</section>
+<section v-if="tab==='About'" class="content-sized">
+ <div class="row"><strong>Product</strong><span>MicroRunner-Linux</span></div>
+ <div class="row"><strong>Build</strong><span>{{appVersion}}<template v-if="buildId"> &middot; {{buildId}}</template></span></div>
+</section>
+</main>
+ <div v-if="leaseNotice" class="error-banner" role="alert"><div><strong>Enrollment lease expired</strong><p>Re-link this worker before it can accept new work.</p></div><button type="button" class="secondary" @click="switchTab('Pairing')">Pairing</button><button type="button" class="secondary" aria-label="Dismiss lease notice" @click="dismissLeaseNotice">×</button></div>
+ <div v-if="error" class="error-banner" role="alert"><div><strong>Action needs attention</strong><p>{{error}}</p></div><button type="button" class="secondary" @click="switchTab('Health & diagnostics')">Diagnostics</button><button type="button" class="secondary" aria-label="Dismiss error" @click="error=''">Dismiss</button></div>
+</div>
+</div></template>

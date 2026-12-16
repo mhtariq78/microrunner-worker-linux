@@ -1,0 +1,1 @@
+{"identifier":"worker-local","description":"Read-only Linux Worker diagnostics","windows":["main"],"permissions":["allow-worker-command","allow-worker-runtime-settings"]}

@@ -1,0 +1,8 @@
+/console/target/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/
+/desktop/src/linux-preview-snapshot.json
+/runner/target/
+/VM-Reinstall-Worker-v2/
