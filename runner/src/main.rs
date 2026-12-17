@@ -122,6 +122,8 @@ fn main() -> io::Result<()> {
         [v] if v=="probe" => {println!("{}",probe().json());Ok(())}
         [v,service] if v=="qualify" && service=="word-to-pdf" => word_pdf::qualify(),
         [v,service] if v=="qualify" && service=="data-to-excel" => data_excel::qualify(),
+        #[cfg(feature="fixed-review-bridge")]
+        [v,service] if v=="review-render-fixed" && service=="data-to-excel" => data_excel::review_render_fixed(),
         [v] if v=="--version" => {println!("microrunner-podman {}",env!("CARGO_PKG_VERSION"));Ok(())}
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput,"Use probe, qualify word-to-pdf, qualify data-to-excel, or --version. Job dispatch is not implemented.")),
     }

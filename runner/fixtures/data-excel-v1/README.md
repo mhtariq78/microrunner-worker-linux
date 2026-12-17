@@ -7,3 +7,9 @@ The operator stages the approved OCI archive only after verifying archive SHA-25
 A passing run verifies the workbook and exact named-container removal, not Kamaji enrollment, consent or evidence authenticity. No live routing is enabled. The enclosing host supervisor must remove its cgroup and private storage even on interruption.
 
 Home dedicated WSL: six shared runner unit tests passed. The unbounded command was rejected, then the scoped portable amd64 build matched the exact workbook and removed the private cgroup and VFS store. The existing Windows Worker process did not change.
+
+## Feature-gated fixed proof bridge
+
+Only builds explicitly opted into the `fixed-review-bridge` Rust feature contain `review-render-fixed data-to-excel`. The default build rejects that command. It reads exactly the 169 embedded synthetic JSON bytes, including the fixture’s final newline, and requires EOF within five seconds. A changed, truncated, excessive or unfinished request fails without workbook output; customer content is not accepted. The converter receives only the known embedded fixture. The exact pinned workbook (1530 bytes) is written to stdout only after the actual image returns matching bytes and named-container and private-I/O deletion succeeds.
+
+For the Home Windows loopback, `home-wsl-review-bridge.sh` is the no-argument source of the disposable qualification supervisor. It pins the reviewed portable runner and the OCI archive before either is used. The test operator must verify this script’s release checksum and pass its verified contents to the dedicated WSL distro. Use its nonzero exit as failure, never forward intermediate bytes, and require the outer cleanup marker and expected workbook SHA after exit. The same command is not an installed job bridge or a request handler. Scope, store, artifact, input and result are all disposable; no shared controller state or live Worker settings is changed.
