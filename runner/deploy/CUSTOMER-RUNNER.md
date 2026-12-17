@@ -40,3 +40,7 @@ The lab policy and transient input/output files were removed. This used a
 transient systemd service running as mrjob, not the Windows production
 Worker's user service; the user bus and installed production runner still
 need separate verification and provisioning before Windows activation.
+
+The same exact PNG and XLSX were then verified through the dedicated mrjob
+systemd user service (Delegate=cpu memory pids) in the isolated Home Debian
+WSL distro. The original Core distro was unchanged.

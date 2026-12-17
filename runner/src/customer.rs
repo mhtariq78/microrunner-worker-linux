@@ -101,7 +101,7 @@ impl Engine<'_>{
 
 fn delegated_group(s:&str)->Option<&str>{
     let path=s.trim_end_matches('\n').strip_prefix("0::/")?.strip_suffix("/manager")?;
-    if !path.split('/').all(|p|!p.is_empty() && p!="." && p!=".." &&
+    if !path.split('/').all(|p|p=="user@10001.service" || !p.is_empty() && p!="." && p!=".." &&
         p.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.-".contains(&b))){return None;}
     let unit=path.rsplit('/').next()?.strip_prefix("microrunner-customer-")?.strip_suffix(".service")?;
     if unit.len()!=32||!unit.bytes().all(|b|b.is_ascii_digit()||b"abcdef".contains(&b)){return None}
@@ -208,5 +208,7 @@ mod tests{
         assert!(remaining(0).is_err());
         assert!(delegated_group("0::/system.slice/microrunner-customer-0123456789abcdef0123456789abcdef.service/manager").is_some());
         assert!(delegated_group("0::/system.slice/untrusted.service/manager").is_none());
+        assert!(delegated_group("0::/user.slice/user-10001.slice/user@10001.service/app.slice/microrunner-customer-0123456789abcdef0123456789abcdef.service/manager").is_some());
+        assert!(delegated_group("0::/user.slice/user-10001.slice/user@0.service/app.slice/microrunner-customer-0123456789abcdef0123456789abcdef.service/manager").is_none());
     }
 }
