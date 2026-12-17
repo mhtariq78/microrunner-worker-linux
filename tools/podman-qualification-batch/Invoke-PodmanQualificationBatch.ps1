@@ -79,7 +79,7 @@ try {
     }
     foreach($item in $catalog){
         $watch=[Diagnostics.Stopwatch]::StartNew()
-        $new=$false;$state='blocked';$why='';$evidence=''
+        $new=$false;$state='blocked';$why='';$evidence='';$components=@()
         try {
             if($item.id -notmatch '\A[a-z0-9-]+\z' -or $item.mount -notmatch '\Amr-debian-[a-z0-9-]+-batch\z' -or $item.units -notmatch '\A[a-z0-9.-]+\.service(\|[a-z0-9.-]+\.service)*\z' -or $item.timeout -lt 15 -or $item.timeout -gt 540){throw 'Invalid trusted fixture definition.'}
             $files=@(foreach($f in $item.files){
@@ -102,9 +102,17 @@ try {
                     Must (Run-Wsl @('/bin/sh','-ec','umask 077; set -C; cat > "$1"','batch',"$d/excel-managed.sh") -Body $managed) 'Excel helper staging'
                 }
                 Must (Run-Wsl @('/bin/sh','-ec','umask 077; set -C; cat > "$1"','batch',"$d/check.sh") -Body $body) 'Recipe staging'
+                if($item.id -eq 'media-control-plane'){
+                    $helper=(Get-Content -Raw -LiteralPath "$PSScriptRoot\media-checks.py") -replace '\r\n',[string][char]10
+                    Must (Run-Wsl @('/bin/sh','-ec','umask 077; set -C; cat > "$1"','batch',"$d/fixtures/media-checks.py") -Body $helper) 'Media harness staging'
+                }
                 $state='fail'
                 $r=Run-Wsl @('/bin/sh',"$d/check.sh") -Budget $item.timeout
                 $evidence=@(($r.out+[char]10+$r.err) -split '\r?\n'|Where-Object {$_}|Select-Object -Last 24) -join [char]10
+                if($item.id -eq 'media-control-plane'){
+                    $components=@($r.out -split '\r?\n'|Where-Object { $_.StartsWith('MEDIA_CASE ') }|ForEach-Object { $_.Substring(11)|ConvertFrom-Json })
+                    if($components.Count -ne 12 -or @($components.service|Select-Object -Unique).Count -ne 12 -or @($components|Where-Object {$_.result -ne 'pass' -or $_.live_eligible}).Count){$r.code=1}
+                }
                 if($r.code -eq 0 -and $r.out.Contains($item.marker)){$state='pass';$why='Expected fixture and cleanup evidence observed.'}
                 else{$why="Fixture exit $($r.code), or expected evidence was missing."}
             }
@@ -116,7 +124,7 @@ try {
                 }catch{$state='fail';$why="Isolated cleanup could not be verified: $($_.Exception.Message)"}
             }
         }
-        $rows.Add([ordered]@{service=$item.id;result=$state;reason=$why;coverage=$item.coverage;elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2);evidence=$evidence;fixture_sha256=@($item.files.sha256);customer_enable=$false})
+        $rows.Add([ordered]@{service=$item.id;result=$state;reason=$why;coverage=$item.coverage;elapsed_seconds=[Math]::Round($watch.Elapsed.TotalSeconds,2);components=$components;evidence=$evidence;fixture_sha256=@($item.files.sha256);customer_enable=$false})
         Write-Host "$($item.id): $state"
     }
 }catch{
@@ -128,7 +136,7 @@ try {
     $mutex.Dispose()
 }
 if(-not $Service){foreach($x in $manifest.out_of_scope){$rows.Add([ordered]@{service=$x.id;result='blocked';reason=$x.reason;customer_enable=$false})}}
-$passed=@($rows|Where-Object {$_.result -eq 'pass'}|ForEach-Object {$_.service})
+$passed=@($rows|Where-Object {$_.result -eq 'pass' -and $_.service -ne 'media-control-plane'}|ForEach-Object {$_.service})
 $mode=if($VerifyInputs){'inputs-only'}else{'isolated-fixtures'}
 $payload=[ordered]@{schema=1;checked_utc=[DateTime]::UtcNow.ToString('o');host=$env:COMPUTERNAME;runtime='podman-wsl2-debian13-amd64';mode=$mode;
     batch_error=$batchError;review_only=$true;production_changes=$false;distro_cleanup_verified=$infraOk;eligible_for_protected_validation=$passed;customer_enable_service_ids=@();results=$rows}

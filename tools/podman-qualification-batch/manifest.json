@@ -85,6 +85,111 @@
           "sha256": "3adc7554fdcd29b6077b9a6f263ec4c5a45b777e1bf218187a627076e248e6a4"
         }
       ]
+    },
+    {
+      "id": "media-control-plane",
+      "mount": "mr-debian-media-batch",
+      "units": "mr-debian-media-batch.service",
+      "marker": "DEBIAN_WSL_MEDIA_STAGING_AND_SCOPE_REMOVED",
+      "timeout": 230,
+      "coverage": "Per-service synthetic loopback control plane only; no WebRTC audio/video frames, TURN, or public tunnel",
+      "files": [
+        {
+          "target": "media-base.oci.tar",
+          "source": "TaskRunner-Static-Podman-Review/review-artifacts/static-publisher-debian13-amd64-fd4c0f1.oci.tar",
+          "sha256": "2d237ed9538005769eafbd184dcdab286337c74764eb96a7cd9310b2a7ef30b6"
+        },
+        {
+          "target": "fixtures/meeting_server.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/meeting_server.py",
+          "sha256": "0deef64ff6546b0228807983dc253b9c1023c7113da9cd4833384d559f2099d2"
+        },
+        {
+          "target": "fixtures/meeting_events.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/meeting_events.py",
+          "sha256": "86721df53d602036706c9e330ecff31e08d77a88cbd08ca376256a1c769c023a"
+        },
+        {
+          "target": "fixtures/room.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/room.py",
+          "sha256": "91da117459fd5f798ae70d259e468295d9b102636f20d13866fbbc0a9e14fc16"
+        },
+        {
+          "target": "fixtures/signaling.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/signaling.py",
+          "sha256": "401c06d187134a63c76afdc8bccd9a2fc9f9d9cc2a05d45929274799f2d707f0"
+        },
+        {
+          "target": "fixtures/text_service.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/text_service.py",
+          "sha256": "fb8dc1a4103338f91d08c1eb03e927de3b45a673d33efe319fafcffb2523e697"
+        },
+        {
+          "target": "fixtures/voice_service.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/voice_service.py",
+          "sha256": "0ac08a31d38593a3ab36d47990369644379ee519693a1f48e0a916b4501c1b67"
+        },
+        {
+          "target": "fixtures/video_service.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meeting/video_service.py",
+          "sha256": "3b9831e0905bf0e9f1f32384328be8b285068ae85e95b214badb96fa3b245c71"
+        },
+        {
+          "target": "fixtures/group_server.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-group/group_server.py",
+          "sha256": "1a1024c8ff19a5cf92131414c2c832950ab2fc3543fac7bbe9bc8951a6f3c859"
+        },
+        {
+          "target": "fixtures/test_group.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-group/test_group.py",
+          "sha256": "801c92c5e7cc6045b3f462335135b57f23aa78929ba7202a30aee1af41386668"
+        },
+        {
+          "target": "fixtures/multimedia.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-multimedia/multimedia.py",
+          "sha256": "c6caad05f0e2b0a88021269c8a844fce364fafa5051bd2c034feaf203194fa96"
+        },
+        {
+          "target": "fixtures/test_multimedia.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-multimedia/test_multimedia.py",
+          "sha256": "79f76b04c0cff272928dea088dcf72686d717712dcf34fb0449acaa1afde5513"
+        },
+        {
+          "target": "fixtures/screen_server.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-screen-share/screen_server.py",
+          "sha256": "1f675331ecf4008890c30776970aa517e0cc3a0bc203941bf1e003a5e2228680"
+        },
+        {
+          "target": "fixtures/meetup.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-meetup/meetup.py",
+          "sha256": "c4b0a907a5c1d788badaad099887f5dc5f4988e45b5b1b616193e03c0874b630"
+        },
+        {
+          "target": "fixtures/group_meetup.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-group/group_meetup.py",
+          "sha256": "8bc1cbbc962cf6af6802f2b59d0e15f12762535e3c6ad6f26ef1efa4cb1c9472"
+        },
+        {
+          "target": "fixtures/cleaner.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-session-cleaner/cleaner.py",
+          "sha256": "e780d16aa1217fda2058e8079e54baa12ad2a122f95eac4efdcb06295db19821"
+        },
+        {
+          "target": "fixtures/customer_invites.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-live/taskrunner-customer-live/customer_invites.py",
+          "sha256": "c5799a43904e3a548730e1ec511d24a1f7913188aab96a544aaa750ccd389e78"
+        },
+        {
+          "target": "fixtures/mr_streaming_health.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-current/taskrunner-access/mr_streaming_health.py",
+          "sha256": "daf49836cf80648d90d715445dbf44e69c8eddddc707db51151585633841cb72"
+        },
+        {
+          "target": "fixtures/mr_runtime_telemetry.py",
+          "source": "TaskRunner-Home-Podman-Services-Integration/deploy/vps-current/taskrunner-access/mr_runtime_telemetry.py",
+          "sha256": "6dcde24aa8ff9850eab227aad3f6658c4fba6d07e2b2fd87634f8a122f900faa"
+        }
+      ]
     }
   ],
   "out_of_scope": [
@@ -99,6 +204,10 @@
     {
       "id": "other-catalog-services",
       "reason": "No reviewed service fixture and transport contract registered yet."
+    },
+    {
+      "id": "live-audio-video-screen-and-streaming",
+      "reason": "Actual browser tracks, stream playback, TURN/media relay, and public tunnel readiness require a separate approved end-to-end fixture and were not asserted."
     }
   ]
 }
