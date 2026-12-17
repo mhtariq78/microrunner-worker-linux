@@ -27,7 +27,7 @@ const paneMeta={
  'Service Performance':['Service performance','Review run counts and timing by service.'],
  'System Indicators':['System indicators','Device and connection trends from this session (up to 15 minutes).'],
  'Health & diagnostics':['Health & diagnostics','Review network, resource and Worker measurements.'],
- Runtime:['Service runtime','Preferences require verified readiness and do not authorize execution.'],
+ Runtime:['Service runtime','Local Podman detection and service qualification are shown separately.'],
  Settings:['Worker settings','Contact details save automatically on this device.'],
  About:['About','Product and installed build information.'],
 };
@@ -582,7 +582,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
   </article>
  </div>
 </section>
-<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" @preferences-updated="run(worker.snapshot,true)"/></section>
+<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel"/></section>
 <section v-if="tab==='Settings'">
  <WorkerSettings :snapshot="()=>worker.settings({action:'snapshot'})" :execute="worker.settings" :channel-export="settingsTunnels" @opened="applySettingsChannels"/>
 </section>

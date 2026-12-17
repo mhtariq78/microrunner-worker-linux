@@ -41,8 +41,16 @@ try {
     if(name==='Agreements') assert(await page.getByRole('button',{name:'Save agreement'}).isDisabled());
     if(name==='Runtime') {
       await page.getByText('Podman (Linux)',{exact:true}).waitFor();
-      assert.equal(await page.getByText('Not qualified',{exact:true}).count(),2);
-      assert.equal(await page.getByText('Check Windows prerequisites',{exact:true}).count(),0);
+      const runtime = page.getByRole('region',{name:'Service runtime'});
+      await runtime.getByText('Qualification unknown',{exact:true}).waitFor();
+      const services = runtime.getByRole('list',{name:'Podman service candidates'});
+      assert.equal(await services.getByRole('listitem').count(),15);
+      assert.equal(await services.getByText('Unknown',{exact:true}).count(),15);
+      for (const name of ['Static Web Hosting','Word to PDF','Screen Share']) {
+        assert.equal(await services.getByText(name,{exact:true}).count(),1);
+      }
+      assert.equal(await runtime.getByRole('combobox').count(),0);
+      assert.equal(await runtime.getByText(/Tiny Linux VM|Check Windows prerequisites|Windows Containers/).count(),0);
       if(screenshot) await page.screenshot({path:screenshot});
     }
   }

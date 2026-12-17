@@ -1,4 +1,4 @@
-use microrunner_linux::{sense,worker_snapshot,runtime_snapshot};
+use microrunner_linux::{sense, worker_snapshot, runtime_snapshot, PODMAN_REVIEW_CANDIDATES};
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
@@ -31,9 +31,13 @@ fn show<W: Write>(out: &mut W, page: Page, host: &sense::Host) -> io::Result<()>
         }
         Page::Runtimes => {
             writeln!(out, "\nRUNTIMES\n  Linux Podman: {} at standard local paths", yes_no(host.podman_detected))?;
-            writeln!(out, "  cgroup v2: {}\n  Podman qualification: not run", yes_no(host.cgroup_v2))?;
-            writeln!(out, "  Tiny Linux VM: KVM device {}; guest boot not tested", yes_no(host.kvm_device_present))?;
-            writeln!(out, "  No runtime or service readiness is advertised.")
+            writeln!(out, "  cgroup v2: {}\n  Podman qualification: unknown", yes_no(host.cgroup_v2))?;
+            writeln!(out, "  This is the only runtime. Detection does not authorize jobs.")?;
+            writeln!(out, "  Service qualification (no authenticated Kamaji results):")?;
+            for (_, name) in PODMAN_REVIEW_CANDIDATES {
+                writeln!(out, "    {name}: unknown")?;
+            }
+            Ok(())
         }
         Page::Connection => writeln!(out, "\nCONNECTION\n  Kamaji connection and enrollment are not wired in this console build.\n  No saved identity or lease was loaded."),
         Page::Agreements => writeln!(out, "\nAGREEMENTS\n  Unavailable until Kamaji and service qualification are connected.\n  No agreement changed."),
@@ -96,7 +100,7 @@ mod tests {
         let mut out = Vec::new();
         run(&b"2\n3\n4\n5\n6\nq\n"[..], &mut out, false).unwrap();
         let out = String::from_utf8(out).unwrap();
-        for expected in ["OVERVIEW", "Podman qualification: not run", "CONNECTION",
+        for expected in ["OVERVIEW", "Podman qualification: unknown", "Static Web Hosting: unknown", "Screen Share: unknown", "CONNECTION",
             "AGREEMENTS", "JOBS & HISTORY", "DIAGNOSTICS", "No agreement changed."] {
             assert!(out.contains(expected), "{expected}");
         }

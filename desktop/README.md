@@ -1,6 +1,6 @@
 # Graphical MicroRunner-Linux
 
-This ports the actual V3 Windows Worker shell (Vue/Tauri, Rust backend), not the older Slint prototype. The Linux runtime pane shows observations, not service eligibility. The Rust adapter exposes read-only diagnostics. Pairing, agreement or settings changes, dispatch, and service qualification are not wired. Browser preview labels its record as captured diagnostics and never contacts Kamaji.
+This ports the actual V3 Windows Worker shell (Vue/Tauri, Rust backend), not the older Slint prototype. The Linux runtime pane has one lane, Podman, and no runtime selector. It distinguishes local executable/cgroup detection from qualification. Known fixture candidates are listed individually as Unknown because this read-only build has no authenticated Kamaji qualification feed. A candidate row is not an agreement or dispatch permission. Tiny Linux VM is not a second Linux Worker runtime; KVM is only shown as a device observation in console diagnostics. The Rust adapter exposes read-only diagnostics. Pairing, agreement or settings changes, dispatch, and service qualification are not wired. Browser preview labels its record as captured diagnostics and never contacts Kamaji.
 
 Use tools/Build-V3Preview.ps1 with the existing V3 node_modules cache; it needs no dependency download for the preview. The Browser smoke verifies all 11 sections through an ephemeral loopback listener with a headless browser. The versioned build folder beside the Debian image contains the Rust binary, graphical assets, screenshot, and checksums.
 

@@ -1,8 +1,7 @@
 <script setup>
 import {onMounted, onUnmounted, ref} from 'vue';
 import {invoke} from './linux-bridge.js';
-defineProps({qualification:Object,linked:Boolean});
-defineEmits(['preferences-updated']);
+
 const view=ref(null), busy=ref(false), error=ref('');
 let timer;
 async function refresh() {
@@ -21,15 +20,23 @@ onUnmounted(()=>clearInterval(timer));
     <p v-if="error" class="note" role="alert">{{error}}</p>
     <div v-if="view" class="runtime-modes">
       <article class="runtime-mode">
-        <div class="runtime-mode-heading"><strong>Podman (Linux)</strong><span class="pill">Not qualified</span></div>
-        <p class="note">{{view.environment}} · {{view.podman_detected?'Podman detected':'Podman not found at standard paths'}} · cgroup v2 {{view.cgroup_v2?'detected':'not detected'}}</p>
-        <p class="note">No runtime fixture has been run by this build. Service tests and agreements are not enabled.</p>
+        <div class="runtime-mode-heading"><strong>Podman (Linux)</strong><span class="pill">Qualification unknown</span></div>
+        <p class="note">{{view.environment}} · {{view.podman_detected?'Podman binary detected':'Podman binary not found at standard paths'}} · cgroup v2 {{view.cgroup_v2?'detected':'not detected'}}</p>
+        <p class="note">Only runtime on this Worker. Detection does not verify execution or authorize jobs.</p>
       </article>
       <article class="runtime-mode">
-        <div class="runtime-mode-heading"><strong>Tiny Linux VM</strong><span class="pill">Not qualified</span></div>
-        <p class="note">KVM device {{view.kvm_device_present?'detected':'not detected'}}. A real guest boot has not been verified.</p>
+        <h3>Service qualification</h3>
+        <p class="note">This build has no authenticated Kamaji qualification feed. The rows below are known review candidates, not available services or agreements.</p>
+        <ul class="podman-services" aria-label="Podman service candidates">
+          <li v-for="service in view.services" :key="service.id">
+            <span>{{ service.name }}</span><span class="pill">Unknown</span>
+          </li>
+        </ul>
       </article>
     </div>
-    <p class="note runtime-caution">Hardware and executable detection never authorizes a job.</p>
   </section>
 </template>
+<style scoped>
+.podman-services { list-style: none; padding: 0; margin-block: .5rem 0; }
+.podman-services li { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .35rem 0; }
+</style>
