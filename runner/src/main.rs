@@ -1,5 +1,6 @@
 mod data_excel;
 mod word_pdf;
+mod customer;
 
 use std::{fs, io::{self,Read}, path::{Path,PathBuf}, process::{Command,Stdio},
     sync::mpsc, thread, time::{Duration,Instant}};
@@ -124,8 +125,10 @@ fn main() -> io::Result<()> {
         [v,service] if v=="qualify" && service=="data-to-excel" => data_excel::qualify(),
         #[cfg(feature="fixed-review-bridge")]
         [v,service] if v=="review-render-fixed" && service=="data-to-excel" => data_excel::review_render_fixed(),
+        [v,service,variant,manifest,release,deadline] if v=="customer-run" =>
+            customer::run(service,variant,manifest,release,deadline),
         [v] if v=="--version" => {println!("microrunner-podman {}",env!("CARGO_PKG_VERSION"));Ok(())}
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput,"Use probe, qualify word-to-pdf, qualify data-to-excel, or --version. Job dispatch is not implemented.")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput,"Use probe, qualify word-to-pdf, qualify data-to-excel, or --version. Customer dispatch requires a pinned operation and release.")),
     }
 }
 
