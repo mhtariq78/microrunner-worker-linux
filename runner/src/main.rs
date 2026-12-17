@@ -1,3 +1,5 @@
+mod word_pdf;
+
 use std::{fs, io::{self,Read}, path::{Path,PathBuf}, process::{Command,Stdio},
     sync::mpsc, thread, time::{Duration,Instant}};
 
@@ -117,8 +119,9 @@ fn probe() -> Probe {
 fn main() -> io::Result<()> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [v] if v=="probe" => {println!("{}",probe().json());Ok(())}
+        [v,service] if v=="qualify" && service=="word-to-pdf" => word_pdf::qualify(),
         [v] if v=="--version" => {println!("microrunner-podman {}",env!("CARGO_PKG_VERSION"));Ok(())}
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput,"Use probe or --version. Job dispatch is not implemented.")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput,"Use probe, qualify word-to-pdf, or --version. Job dispatch is not implemented.")),
     }
 }
 
