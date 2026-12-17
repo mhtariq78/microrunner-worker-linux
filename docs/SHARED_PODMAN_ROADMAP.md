@@ -12,3 +12,5 @@
 4. Wire Kamaji eligibility only after local and portal regressions pass. Existing Windows Standalone routes and saved agreements remain unchanged; stale or missing proof prevents new Podman assignments. Ship backwards-compatible server changes and one rollback path. No public routing changes during local scaffolding.
 
 This replaces the earlier assumption that a separate Linux Worker/UI would enroll from WSL. The Debian graphical and boot verification work is separate from this runner. Do not resume the paused boot check as part of the probe.
+
+After the Debian Worker release, the next runtime is [Virtualization (VMs)](MICRORUNNER_LINUX_BUILD_PLAN.md#next-addition-after-the-debian-worker-release-virtualization-vms), starting with a real Tiny Linux guest.
