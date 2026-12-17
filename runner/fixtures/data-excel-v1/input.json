@@ -1,0 +1,1 @@
+{"job":"xlsx","fields":[{"id":"x","label":"Candidate","type":"text"},{"id":"n","label":"Count","type":"number"}],"rows":[{"x":"Fixture only","n":7},{"x":"=2+2","n":0}]}

@@ -32,9 +32,9 @@ fn scope_path(s:&str)->Option<PathBuf>{
     if tail.is_empty() || !raw.split('/').all(|c| !c.is_empty() && c!="." && c!=".." && c.bytes().all(|b|b.is_ascii_alphanumeric()|| b"_.-".contains(&b))){return None}
     Some(Path::new("/sys/fs/cgroup").join(raw))
 }
-fn bounded(exe:&Path,args:&[&str],limit:usize,timeout:u64)->Result<(Option<i32>,Vec<u8>),&'static str>{
+pub(super) fn bounded(exe:&Path,global:&[&str],args:&[&str],limit:usize,timeout:u64)->Result<(Option<i32>,Vec<u8>),&'static str>{
     let mut c=Command::new(exe);
-    c.current_dir("/").arg("--remote=false").arg("--cgroup-manager=cgroupfs").args(args);
+    c.current_dir("/").args(global).args(args);
     for k in ["CONTAINER_HOST","CONTAINER_CONNECTION","DOCKER_HOST","CONTAINERS_CONF","CONTAINERS_CONF_OVERRIDE","CONTAINERS_STORAGE_CONF","LD_PRELOAD","LD_LIBRARY_PATH","LD_AUDIT"]{c.env_remove(k);}
     c.env("PATH","/usr/bin:/usr/sbin:/bin:/sbin").env("LC_ALL","C");
     let mut child=c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"podman_command_failed")?;
@@ -116,7 +116,7 @@ fn run()->Result<(),&'static str>{
     let scope=fs::read_to_string("/proc/self/cgroup").ok().and_then(|s|scope_path(&s)).filter(|p|limits_at(p)).ok_or("verified_cpu_memory_swap_pids_scope_required")?;
     if probe()!=Probe::AwaitingFixture{return Err("rootless_podman_probe_failed")}
     let podman=podman().ok_or("podman_binary_not_found")?;
-    let (code,out)=bounded(&podman,&["image","inspect","--format","{{.Id}}|{{.Architecture}}",IMAGE],128,8).map_err(|_|"pinned_image_inspection_unfinished")?;
+    let (code,out)=bounded(&podman,&["--remote=false","--cgroup-manager=cgroupfs"],&["image","inspect","--format","{{.Id}}|{{.Architecture}}",IMAGE],128,8).map_err(|_|"pinned_image_inspection_unfinished")?;
     let manifest=String::from_utf8(out).map_err(|_|"pinned_image_identity_mismatch")?;
     let manifest=manifest.trim().strip_prefix("sha256:").unwrap_or(manifest.trim());
     if code!=Some(0)|| manifest != format!("{}|amd64",&IMAGE[7..]){return Err("pinned_image_identity_mismatch")}
@@ -137,12 +137,12 @@ fn run()->Result<(),&'static str>{
     f.write_all(VERIFY).and_then(|_|f.set_permissions(fs::Permissions::from_mode(0o444))).map_err(|_|"fixture_proof_unavailable")?;
     drop(f);
     let mount=format!("type=bind,src={},target=/input.docx,ro",file.display());
-    if bounded(&podman,&["container","exists",&name],128,8).map_err(|_|"fixture_container_name_check_unfinished")?.0!=Some(1){return Err("fixture_container_name_unavailable")}
+    if bounded(&podman,&["--remote=false","--cgroup-manager=cgroupfs"],&["container","exists",&name],128,8).map_err(|_|"fixture_container_name_check_unfinished")?.0!=Some(1){return Err("fixture_container_name_unavailable")}
     if !limits_at(&scope){return Err("verified_cpu_memory_swap_pids_scope_required")}
     // The enclosing cgroup supplies the enforced limits. The in-container guard independently verifies all four.
     let result=render(&podman,&["--remote=false","--cgroup-manager=cgroupfs"],&["run","-i","--name",&name,"--pull=never","--cgroups=disabled","--cgroupns=private","--network=none","--read-only","--user=65534:65534","--cap-drop=all","--security-opt=no-new-privileges","--log-driver=none","--tmpfs","/tmp:rw,nodev,nosuid,noexec,size=128m,mode=1777","--mount",&mount,"--entrypoint","/bin/sh",IMAGE,"-s"],&proof,&fixture.0.join("out.pdf"));
-    let (cleanup,_) = bounded(&podman,&["rm","--force","--time=0","--ignore",&name],128,15).map_err(|_|"fixture_removal_unfinished")?;
-    if cleanup!=Some(0)||bounded(&podman,&["container","exists",&name],128,8).map_err(|_|"fixture_post_cleanup_check_unfinished")?.0!=Some(1){return Err("fixture_cleanup_unverified")}
+    let (cleanup,_) = bounded(&podman,&["--remote=false","--cgroup-manager=cgroupfs"],&["rm","--force","--time=0","--ignore",&name],128,15).map_err(|_|"fixture_removal_unfinished")?;
+    if cleanup!=Some(0)||bounded(&podman,&["--remote=false","--cgroup-manager=cgroupfs"],&["container","exists",&name],128,8).map_err(|_|"fixture_post_cleanup_check_unfinished")?.0!=Some(1){return Err("fixture_cleanup_unverified")}
     let (code,output)=result.map_err(|_|"fixture_execution_unfinished")?;
     if code!=Some(0){return Err("fixture_or_sandbox_rejected")}
     let pdf=output.strip_prefix(MARKER).ok_or("fixture_sandbox_evidence_missing")?;
