@@ -7,3 +7,5 @@ The command must run as an existing unprivileged Worker inside a dedicated cgrou
 The machine-readable report always states `qualified:false`, including `state:fixture_passed`, since this is local diagnostic evidence rather than an authenticated Kamaji qualification or dispatch interface. An enrollment/consent check, exact release and Worker-bound proof, proper cleanup ownership, and independent Debian verification are still required before public routing.
 
 The fixture files were obtained from the existing reviewed converter test; no customer document is included. Input SHA-256: `9ed0ae72222cbaa1731e838a0ccb247395869c05c890481102cba2232c03ad14`. Reference SHA-256: `eeeb4d907d7b1d035d619f718ec8d77d769f1613ff61791cb27c8a6771056f07`.
+
+Podman input and output are opened inside a fresh UID-owned runtime directory. The child file-size limit bounds converter output during rendering; the runner reads back from the original open output inode, not a new pathname lookup. Nonblocking or timed-out paths cannot produce a passing report.

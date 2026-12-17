@@ -1,6 +1,6 @@
 //! Offline Word-to-PDF service qualification. Not a customer dispatcher.
 use super::{effective_uid, podman, probe, Probe};
-use std::{fs, io::{self,Read,Write}, os::unix::fs::{DirBuilderExt,MetadataExt,OpenOptionsExt,PermissionsExt}, path::{Path,PathBuf}, process::{Command,Stdio}, sync::mpsc, thread, time::{Duration,Instant}};
+use std::{fs, io::{self,Read,Seek,SeekFrom,Write}, os::unix::fs::{DirBuilderExt,MetadataExt,OpenOptionsExt,PermissionsExt}, path::{Path,PathBuf}, process::{Command,Stdio}, sync::mpsc, thread, time::{Duration,Instant}};
 const IMAGE: &str = "sha256:b7228c8573814f86d94e2e3f51553735021295d95d840157246c1891490f4028";
 const DOC: &[u8] = include_bytes!("../fixtures/word-pdf-v1/input.docx");
 const GOLD: &[u8] = include_bytes!("../fixtures/word-pdf-v1/reference.pdf");
@@ -12,7 +12,7 @@ test "$(id -u):$(id -g)" = 65534:65534
 test "$(ls -1 /sys/class/net)" = lo
 grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
 grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
-for target in / /input.docx /proof.sh; do
+for target in / /input.docx; do
     awk -v target="$target" '$2==target && $4 ~ /(^|,)ro(,|$)/ {ok=1} END{exit !ok}' /proc/mounts
 done
 test "$(cat /sys/fs/cgroup/cpu.max)" = '80000 100000'
@@ -54,6 +54,31 @@ fn bounded(exe:&Path,args:&[&str],limit:usize,timeout:u64)->Result<(Option<i32>,
     Ok((status,bytes))
 }
 
+// Podman's foreground attach can stall on a pipe after a converter exits.
+// Use ordinary file descriptors within the private runtime tmpfs and enforce the
+// maximum file size in the child. The only shell source here is this literal.
+pub(super) fn render(exe:&Path,global:&[&str],args:&[&str],input:&Path,output:&Path)->Result<(Option<i32>,Vec<u8>),&'static str>{
+    let stdin=fs::File::open(input).map_err(|_|"fixture_input_unavailable")?;
+    let mut stdout=fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(output).map_err(|_|"fixture_output_unavailable")?;
+    let mut c=Command::new("/bin/sh");
+    c.current_dir("/").args(["-c","ulimit -f 12288 || exit 70; exec \"$@\"","mr-podman-capped"]).arg(exe).args(global).args(args);
+    for k in ["CONTAINER_HOST","CONTAINER_CONNECTION","DOCKER_HOST","CONTAINERS_CONF","CONTAINERS_CONF_OVERRIDE","CONTAINERS_STORAGE_CONF","LD_PRELOAD","LD_LIBRARY_PATH","LD_AUDIT"]{c.env_remove(k);}
+    c.env("PATH","/usr/bin:/usr/sbin:/bin:/sbin").env("LC_ALL","C");
+    let mut child=c.stdin(stdin).stdout(stdout.try_clone().map_err(|_|"fixture_output_unavailable")?).stderr(Stdio::null()).spawn().map_err(|_|"fixture_execution_unavailable")?;
+    let deadline=Instant::now()+Duration::from_secs(28);
+    let status=loop {
+        match child.try_wait(){
+            Ok(Some(status))=>break status.code(),
+            Ok(None) if Instant::now()<deadline=>thread::sleep(Duration::from_millis(20)),
+            _=>{let _=child.kill();let _=child.wait();return Err("fixture_execution_unfinished");}
+        }
+    };
+    let mut bytes=Vec::new();
+    stdout.seek(SeekFrom::Start(0)).and_then(|_|stdout.take(LIMIT as u64+1).read_to_end(&mut bytes)).map_err(|_|"fixture_output_unreadable")?;
+    if bytes.len()>LIMIT{return Err("fixture_output_too_large")}
+    Ok((status,bytes))
+}
+
 fn pdf_eq(bytes:&[u8],expected:&[u8])->bool {
     if bytes.len()!=expected.len()|| !bytes.starts_with(b"%PDF-") || !bytes.ends_with(b"%%EOF\n"){return false;}
     fn replace(data:&mut [u8],prefix:&[u8],n:usize,class:fn(u8)->bool){
@@ -83,7 +108,7 @@ fn pdf_eq(bytes:&[u8],expected:&[u8])->bool {
 }
 struct Fixture(PathBuf);
 impl Drop for Fixture {
-    fn drop(&mut self){let _=fs::remove_file(self.0.join("input.docx"));let _=fs::remove_file(self.0.join("proof.sh"));let _=fs::remove_dir(&self.0);}
+    fn drop(&mut self){let _=fs::remove_file(self.0.join("input.docx"));let _=fs::remove_file(self.0.join("proof.sh"));let _=fs::remove_file(self.0.join("out.pdf"));let _=fs::remove_dir(&self.0);}
 }
 fn run()->Result<(),&'static str>{
     if std::env::consts::ARCH!="x86_64"{return Err("pinned_image_architecture_unsupported")}
@@ -111,12 +136,11 @@ fn run()->Result<(),&'static str>{
     let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&proof).map_err(|_|"fixture_proof_unavailable")?;
     f.write_all(VERIFY).and_then(|_|f.set_permissions(fs::Permissions::from_mode(0o444))).map_err(|_|"fixture_proof_unavailable")?;
     drop(f);
-    let proof_mount=format!("type=bind,src={},target=/proof.sh,ro",proof.display());
     let mount=format!("type=bind,src={},target=/input.docx,ro",file.display());
     if bounded(&podman,&["container","exists",&name],128,8).map_err(|_|"fixture_container_name_check_unfinished")?.0!=Some(1){return Err("fixture_container_name_unavailable")}
     if !limits_at(&scope){return Err("verified_cpu_memory_swap_pids_scope_required")}
     // The enclosing cgroup supplies the enforced limits. The in-container guard independently verifies all four.
-    let result=bounded(&podman,&["run","--name",&name,"--pull=never","--cgroups=disabled","--cgroupns=private","--network=none","--read-only","--user=65534:65534","--cap-drop=all","--security-opt=no-new-privileges","--log-driver=none","--tmpfs","/tmp:rw,nodev,nosuid,noexec,size=128m,mode=1777","--mount",&mount,"--mount",&proof_mount,"--entrypoint","/bin/sh",IMAGE,"/proof.sh"],LIMIT,28);
+    let result=render(&podman,&["--remote=false","--cgroup-manager=cgroupfs"],&["run","-i","--name",&name,"--pull=never","--cgroups=disabled","--cgroupns=private","--network=none","--read-only","--user=65534:65534","--cap-drop=all","--security-opt=no-new-privileges","--log-driver=none","--tmpfs","/tmp:rw,nodev,nosuid,noexec,size=128m,mode=1777","--mount",&mount,"--entrypoint","/bin/sh",IMAGE,"-s"],&proof,&fixture.0.join("out.pdf"));
     let (cleanup,_) = bounded(&podman,&["rm","--force","--time=0","--ignore",&name],128,15).map_err(|_|"fixture_removal_unfinished")?;
     if cleanup!=Some(0)||bounded(&podman,&["container","exists",&name],128,8).map_err(|_|"fixture_post_cleanup_check_unfinished")?.0!=Some(1){return Err("fixture_cleanup_unverified")}
     let (code,output)=result.map_err(|_|"fixture_execution_unfinished")?;
