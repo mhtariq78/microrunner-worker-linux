@@ -1,0 +1,7 @@
+# Home Debian 13 WSL boot proof
+
+Approved isolated import on Home under `MicroRunner-Debian13-Review`, WSL 2, with its own G:-backed VHDX. The input archive SHA-256 was `0e463f524206e0ba5b93bd2b98d0720e3be8f37e7aa693e01b10fbcd9c5f888a`. Debian 13.8 booted with systemd and Podman 5.4.2. The exact shared runner SHA was `84eb4b07ce4fda84d1a268f01f0c1938d56a7226b46f578b517daf6a2a493a3c`. The non-root probe returned available-unverified, as expected. Podman API service and socket were inactive.
+
+Excel matched the known XLSX bytes after a real no-network rootless Podman execution. After terminating and cold-booting only the review distro, Image Reducer matched the known PNG in a second real run. Both runs verified the kernel-managed parent limits before executing: 80% CPU, 256 MiB memory, zero swap, 96 processes. The container added its own limits, read-only root, no network, no capabilities and a non-root UID. Both runs verified container, store, staging and transient scope cleanup.
+
+Podman emitted a non-shared mount and unavailable user session bus warning; these jobs still completed with cgroupfs and the measured systemd parent limits. Do not generalize this to every unit, service, or networking mode. The review VHDX was about 428 MiB after the first test. The review distro was stopped at the end but remains registered. Ubuntu remained default, MicroRunner-Core and the live Windows Worker and tunnel remained running with the same process IDs. No Kamaji enrollment, consent, customer dispatch, or native Debian VM boot was performed.
