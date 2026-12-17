@@ -1,0 +1,17 @@
+[package]
+name = "microrunner-data-to-excel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "=1.0.157"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+# Match the backend enabled transitively by PNG in the Windows Worker.
+flate2 = "=1.1.11"
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "abort"

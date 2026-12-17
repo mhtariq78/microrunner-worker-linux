@@ -1,0 +1,4 @@
+FROM scratch
+COPY --chmod=0555 microrunner-data-to-excel /microrunner-data-to-excel
+USER 65532:65532
+ENTRYPOINT ["/microrunner-data-to-excel"]
