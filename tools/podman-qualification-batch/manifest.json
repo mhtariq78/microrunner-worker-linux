@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "fixtures": [
+    {
+      "id": "data-to-excel",
+      "mount": "mr-debian-excel-batch",
+      "units": "mr-debian-excel-batch.service",
+      "marker": "DEBIAN_WSL_EXCEL_BATCH_VERIFIED",
+      "timeout": 100,
+      "coverage": "Exact pinned XLSX; local output, not signed customer transport",
+      "files": [
+        {
+          "target": "runner",
+          "source": "MicroRunner-Linux-Podman-0.1.5-Release-Review/verified-fixed/extracted/usr/libexec/microrunner-podman",
+          "sha256": "7581aaae680fec503dee2bf118c64035c18c0d23702437605e935a07dd1cc1ff"
+        },
+        {
+          "target": "excel.oci.tar",
+          "source": "Linux-Worker-Data-Excel-Podman-Review/release-stage/microrunner-data-to-excel-linux-amd64.oci.tar",
+          "sha256": "76d35cf33d6ca108fd320fa331fd91d7a0b132478226ee4b68bd246a40014030"
+        }
+      ]
+    },
+    {
+      "id": "image-reducer",
+      "mount": "mr-debian-image-batch",
+      "units": "mr-debian-image-batch.service",
+      "marker": "DEBIAN_WSL_IMAGE_STAGING_AND_SCOPE_REMOVED",
+      "timeout": 85,
+      "coverage": "Pinned PNG fixture; JPEG and WebP not asserted",
+      "files": [
+        {
+          "target": "fixture.png",
+          "source": "Worker-Linux-Image-Reducer-Review/release-stage/fixture.png",
+          "sha256": "a423f48ecf1ca5174a6eb12eecf0a3d1bcc1d9958e02d1b18fe7df24516ec254"
+        },
+        {
+          "target": "image.oci.tar",
+          "source": "Worker-Linux-Image-Reducer-Review/release-stage/image-reducer-linux-amd64.oci.tar",
+          "sha256": "6db8b7d3aa6f91c4fd9c342130854a55d805304f9cc9ece40b6e9efe47536a04"
+        }
+      ]
+    },
+    {
+      "id": "static-web-hosting",
+      "mount": "mr-debian-static-batch",
+      "units": "mr-debian-static-batch.service",
+      "marker": "DEBIAN_WSL_STATIC_STAGING_AND_SCOPE_REMOVED",
+      "timeout": 185,
+      "coverage": "Ten local publisher tests, including republish and expiry; not public ingress",
+      "files": [
+        {
+          "target": "static.oci.tar",
+          "source": "TaskRunner-Static-Podman-Review/review-artifacts/static-publisher-debian13-amd64-fd4c0f1.oci.tar",
+          "sha256": "2d237ed9538005769eafbd184dcdab286337c74764eb96a7cd9310b2a7ef30b6"
+        },
+        {
+          "target": "fixtures/test_publisher.py",
+          "source": "TaskRunner-Static-Podman-Review/deploy/debian/static-publisher/test_publisher.py",
+          "sha256": "b7244bf0170c4746a45bc9cf68f8946eb9904914994f617f53c43642ee91bbc7"
+        },
+        {
+          "target": "fixtures/test_podman_runtime.py",
+          "source": "TaskRunner-Static-Podman-Review/deploy/debian/static-publisher/podman-review/test_podman_runtime.py",
+          "sha256": "85142a98bc54f9bac38af881588e815db996ce85b22686d5bcdac2d5d3e3f6b4"
+        }
+      ]
+    },
+    {
+      "id": "word-to-pdf",
+      "mount": "mr-debian-pdf-batch",
+      "units": "mr-debian-pdf-preload-batch.service|mr-word-pdf-check-batch.service",
+      "marker": "DEBIAN_WSL_WORD_PDF_STAGING_AND_SCOPE_REMOVED",
+      "timeout": 500,
+      "coverage": "Normalized reference PDF under rootless limits; not arbitrary document compatibility",
+      "files": [
+        {
+          "target": "runner",
+          "source": "MicroRunner-Linux-Podman-0.1.5-Release-Review/verified-fixed/extracted/usr/libexec/microrunner-podman",
+          "sha256": "7581aaae680fec503dee2bf118c64035c18c0d23702437605e935a07dd1cc1ff"
+        },
+        {
+          "target": "wordpdf.tar.gz",
+          "source": "WordPDF-Small-Image-Review-20261213/wordpdf-nogui-v1-review.tar.gz",
+          "sha256": "3adc7554fdcd29b6077b9a6f263ec4c5a45b777e1bf218187a627076e248e6a4"
+        }
+      ]
+    }
+  ],
+  "out_of_scope": [
+    {
+      "id": "tiny-linux",
+      "reason": "A real guest VM requires the separate Virtualization runtime."
+    },
+    {
+      "id": "windows-containers",
+      "reason": "Separate Windows runtime."
+    },
+    {
+      "id": "other-catalog-services",
+      "reason": "No reviewed service fixture and transport contract registered yet."
+    }
+  ]
+}
