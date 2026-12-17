@@ -73,7 +73,9 @@ impl Engine<'_>{
     fn call(&self,args:&[&str],input:Option<Vec<u8>>,cap:u64,budget:Duration)->io::Result<(Option<i32>,Vec<u8>)>{
         let end=Instant::now()+budget;
         let mut c=Command::new(self.exe);
-        c.args(["--remote=false","--cgroup-manager=cgroupfs"]).args(args).current_dir("/")
+        c.args(["--remote=false","--cgroup-manager=cgroupfs","--runtime=/usr/bin/crun",
+                "--storage-driver=vfs","--root"]).arg(self.home.join("containers-customer"))
+            .arg("--runroot").arg(self.run.join("containers-customer")).args(args).current_dir("/")
             .env_clear().env("PATH","/usr/bin:/usr/sbin:/bin:/sbin").env("LC_ALL","C")
             .env("HOME",self.home).env("XDG_RUNTIME_DIR",self.run)
             .stdin(if input.is_some(){Stdio::piped()}else{Stdio::null()})
@@ -143,6 +145,10 @@ pub(super) fn run(service:&str,variant:&str,manifest:&str,release:&str,deadline:
         if !m.is_dir()||m.uid()!=uid||m.mode()&0o777!=0o700 {
             return Err(io::Error::other("rootless runtime store not private"))
         }
+    }
+    let runtime=fs::symlink_metadata("/usr/bin/crun")?;
+    if !runtime.is_file()||runtime.uid()!=0||runtime.mode()&0o6022!=0||runtime.mode()&0o111==0{
+        return Err(io::Error::other("trusted OCI runtime unavailable"))
     }
     let exe=podman().ok_or_else(||io::Error::other("trusted Podman unavailable"))?;
     let engine=Engine{exe:&exe,home,run:path};

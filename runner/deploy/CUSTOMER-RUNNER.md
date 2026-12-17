@@ -18,9 +18,25 @@ Install the policy only after release approval under
 Do not put an example policy into a default image. Image content must
 already exist locally; no pulls. Execution uses the dedicated rootless
 mrjob account (UID 10001) and a private /run/user/10001 and /home/mrjob.
+The service uses Debian's root-owned /usr/bin/crun and a separate VFS image
+store at /home/mrjob/containers-customer. Preload only verified OCI images
+into that store through the dedicated rootless account, not the host store.
 A valid delegated cgroup with CPU, memory, and PID controls is required by
 the Podman run flags. Podman failure never becomes a successful result.
 
 This change does not authorize or qualify live traffic. Word-to-PDF still
 uses its separate fixed qualification path. Static Hosting and persistent
 media are session services, not this stdin/stdout job interface.
+
+## Home verification, Dec 17, 2026
+
+The statically linked build ran both pinned synthetic inputs inside actual
+rootless Podman containers in the isolated Debian WSL review distro. The
+Image Reducer PNG SHA-256 was
+471ed578b8ce71b299021b1b5aaf76263c1426e50f116428fcc902b66daf22d3;
+the XLSX SHA-256 was
+4c897b965cd1676ec6dcd8edd14c6de5d6460ea6813cb279bd66c1deb8fdaebb.
+The lab policy and transient input/output files were removed. This used a
+transient systemd service running as mrjob, not the Windows production
+Worker's user service; the user bus and installed production runner still
+need separate verification and provisioning before Windows activation.
