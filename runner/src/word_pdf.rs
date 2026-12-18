@@ -29,7 +29,19 @@ fn limits_at(p:&Path)->bool {
 fn scope_path(s:&str)->Option<PathBuf>{
     let raw=s.trim_end_matches('\n').strip_prefix("0::/")?;
     let tail=raw.rsplit('/').next()?.strip_prefix("mr-word-pdf-check-")?;
-    if tail.is_empty() || !raw.split('/').all(|c| !c.is_empty() && c!="." && c!=".." && c.bytes().all(|b|b.is_ascii_alphanumeric()|| b"_.-".contains(&b))){return None}
+    // systemd's delegated user manager includes '@' in precisely this path.
+    // Match only the dedicated fixture user, exact slice, and randomized unit.
+    // Existing system-slice verification and all four limit checks stay unchanged.
+    const FIXTURE_USER: &str = "user.slice/user-10001.slice/user@10001.service/app.slice/";
+    if raw.starts_with(FIXTURE_USER) {
+        if raw.strip_prefix(FIXTURE_USER)? != raw.rsplit('/').next()? ||
+            tail.len()!=24 || !tail.ends_with(".service") ||
+            !tail.as_bytes()[..16].iter().copied().all(|b|b.is_ascii_digit()||b"abcdef".contains(&b)) {
+            return None
+        }
+    } else if tail.is_empty() || !raw.split('/').all(|c| !c.is_empty() && c!="." && c!=".." && c.bytes().all(|b|b.is_ascii_alphanumeric()|| b"_.-".contains(&b))){
+        return None
+    }
     Some(Path::new("/sys/fs/cgroup").join(raw))
 }
 pub(super) fn bounded(exe:&Path,global:&[&str],args:&[&str],limit:usize,timeout:u64)->Result<(Option<i32>,Vec<u8>),&'static str>{
@@ -207,6 +219,13 @@ mod tests {
     #[test] fn rejects_global_or_malformed_cgroup() {
         for v in ["0::/\n","0::/xx/../mr-word-pdf-check-a","0::/mr-word-pdf-check-","0:://mr-word-pdf-check-a","0::/not-our-scope"]{assert!(scope_path(v).is_none());}
         assert!(scope_path("0::/user.slice/mr-word-pdf-check-test\n").is_some());
+        assert!(scope_path("0::/user.slice/user-10001.slice/user@10001.service/app.slice/mr-word-pdf-check-0123456789abcdef.service\n").is_some());
+        for v in [
+            "0::/user.slice/user-10001.slice/user@10001.service/app.slice/mr-word-pdf-check-0123456789abcdef.service/supervisor\n",
+            "0::/user.slice/user-10002.slice/user@10002.service/app.slice/mr-word-pdf-check-0123456789abcdef.service\n",
+            "0::/user.slice/user-10001.slice/user@10001.service/app.slice/mr-word-pdf-check-0123456789abcdeg.service\n",
+            "0::/user.slice/user-10001.slice/user@10001.service/app.slice/other@service/mr-word-pdf-check-0123456789abcdef.service\n",
+        ] { assert!(scope_path(v).is_none()); }
     }
     #[test] fn classifies_pdf_failure_without_exposing_raw_diagnostics(){
         assert_eq!(rejection_reason(Some(76),false,b"surprise /private/worker/path"),"fixture_cpu_limit_not_verified");
