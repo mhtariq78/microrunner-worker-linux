@@ -1,0 +1,7 @@
+# Debian Worker: persistent control connection
+
+This service replaces the timed check-in loop once installed. It does not turn a check-in into job readiness. The unit starts at boot only when an approved enrollment exists, retries after transient failures, reconnects with the same key, and logs connection transitions only. It never enrolls an unattended Worker or marks Podman ready. Dispatch stays off until the separately qualified job runtime is installed.
+
+For packaging: install the service and both Python files from this release into their declared locations. Use the standard microrunner-worker account (`User=` in the unit). Provision an account-owned 0700 enrollment directory and identity/session files with mode 0600 under /var/lib/microrunner/production-enrollment. Move the existing approved identity only through the trusted local upgrade procedure, with the old process stopped and without logging the key or session. Do not copy the identity to a second VM. Keep the Windows-themed shared UI private; it should read the same Worker status, not a preview fixture.
+
+Before activation: verify boot, deliberate network loss and recovery, administrator-service restart, credential revocation, and that a second process cannot take over the job lease. Verify an actual portal submission through the approved qualification and dispatch path before advertising any service as available. The unit has no 15-minute timeout, but the current disposable monitor VM is a different build and still shuts down automatically.
