@@ -385,6 +385,10 @@ const internetMarker=computed(()=>{
  return {verified:false,label:'Not verified',detail:'No fresh external connectivity check from the Worker'};
 });
 const networkSnapshot=ref(null);
+// Documentation-only addresses and simulated status; never used by native or shared HTTPS.
+const previewNetwork={ips:['192.0.2.16'],interfaces:[{name:'enp0s3',link:'Up',wireless:false,ipv4:['192.0.2.16']},{name:'wlan0',link:'Disconnected',wireless:true,ipv4:[]}]};
+const shownNetwork=computed(()=>browserPreview?previewNetwork:networkSnapshot.value);
+const shownInternet=computed(()=>browserPreview?{verified:true,label:'Sample: connected',detail:'Simulated connectivity for UI review only'}:internetMarker.value);
 const networkSettingsDialog=ref(null);
 const networkLoading=ref(false);
 let networkReadGeneration=0;
@@ -577,9 +581,9 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
 <section v-if="tab==='System Indicators'" class="system-pane"><SystemIndicators :snapshot="snap" /></section>
 <section v-if="tab==='Network'" class="network-panel">
  <article class="surface">
-  <div class="surface-heading"><h3>Local network</h3><button v-if="!browserPreview" type="button" class="secondary" :disabled="networkLoading" @click="refreshLocalNetwork">Refresh</button></div>
-  <div v-if="networkSnapshot?.interfaces.length" class="lan-interfaces" role="list" aria-label="LAN interfaces">
-   <div v-for="item in networkSnapshot.interfaces" :key="item.name" class="row lan-interface" role="listitem">
+  <div class="surface-heading"><h3>Local network</h3><span v-if="browserPreview" class="pill">Sample data · UI review only</span><button v-if="!browserPreview" type="button" class="secondary" :disabled="networkLoading" @click="refreshLocalNetwork">Refresh</button></div>
+  <div v-if="shownNetwork?.interfaces.length" class="lan-interfaces" role="list" aria-label="LAN interfaces">
+   <div v-for="item in shownNetwork.interfaces" :key="item.name" class="row lan-interface" role="listitem">
     <div class="lan-interface-name"><button type="button" class="secondary pane-icon-action" :aria-label="'Settings for '+item.name" :title="'Settings for '+item.name" @click="networkSettingsDialog?.open(item)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9.1 4.8.6-2h4.6l.6 2 1.8 1 2.1-.4 2.3 4-1.4 1.6v2.1l1.4 1.6-2.3 4-2.1-.4-1.8 1-.6 2H9.7l-.6-2-1.8-1-2.1.4-2.3-4 1.4-1.6V11L2.9 9.4l2.3-4 2.1.4z"/></svg></button>
      <strong>{{item.name}}</strong><span v-if="item.wireless===true" class="note">Wi-Fi</span><span class="pill">{{item.link}}</span>
     </div>
@@ -587,12 +591,28 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
     <span v-else class="note lan-address">No LAN IPv4 assigned</span>
    </div>
   </div>
-  <p v-else class="note">{{networkLoading ? 'Checking LAN interfaces…' : networkSnapshot ? 'No LAN interfaces reported.' : 'Network details unavailable.'}}</p>
-  <div class="row" :title="internetMarker.detail"><strong>Internet</strong><span class="internet-marker" role="status"><span class="internet-dot" :class="{'internet-dot-online':internetMarker.verified}" aria-hidden="true"></span>{{internetMarker.label}}</span></div>
-  <div class="row"><strong>Public IPv4</strong><span>Not verified by Kamaji</span></div>
+  <p v-else class="note">{{networkLoading ? 'Checking LAN interfaces…' : shownNetwork ? 'No LAN interfaces reported.' : 'Network details unavailable.'}}</p>
+  <div class="row" :title="shownInternet.detail"><strong>Internet</strong><span class="internet-marker" role="status"><span class="internet-dot" :class="{'internet-dot-online':shownInternet.verified}" aria-hidden="true"></span>{{shownInternet.label}}</span></div>
+  <div class="row"><strong>Public IPv4</strong><span>{{browserPreview ? "198.51.100.24 (sample)" : "Not verified by Kamaji"}}</span></div>
   <p class="note">Network settings are preview-only. This build does not change the Worker’s network.</p>
   <NetworkInterfaceDialog ref="networkSettingsDialog"/>
-  <HttpsAdminEnrollment v-if="nativeDesktop" :enrollment="httpsAdminEnrollment" />
+     <section v-if="browserPreview || nativeDesktop" class="surface" aria-labelledby="lan-certificate-heading">
+    <div class="surface-heading"><h3 id="lan-certificate-heading">LAN HTTPS certificate</h3><span class="pill">{{browserPreview ? 'Sample · not a real certificate' : 'Not verified'}}</span></div>
+    <div class="row"><strong>Worker HTTPS address</strong><code>{{browserPreview ? 'https://192.0.2.16:18799/' : 'Not verified by the local listener'}}</code></div>
+    <div class="row"><strong>Certificate expiry</strong><span>{{browserPreview ? 'Example: 90 days' : 'Not verified'}}</span></div>
+    <div class="row"><strong>SHA-256 certificate fingerprint</strong><code>{{browserPreview ? 'Sample fingerprint · no certificate' : 'Not verified'}}</code></div>
+    <div class="row"><strong>Enrollment code</strong><span>{{browserPreview ? 'Example code only' : 'Not available'}}</span></div>
+    <div class="actions"><button type="button" class="secondary" disabled>Generate certificate</button><button type="button" class="secondary" disabled>Regenerate</button><button type="button" class="secondary" disabled>Download public certificate</button><button type="button" class="secondary" disabled>Copy fingerprint</button></div>
+    <p class="note">Certificate generation and rotation require a verified local administrator and are not wired in this build. Private keys are never displayed.</p>
+   </section>
+   <HttpsAdminEnrollment v-if="nativeDesktop" :enrollment="httpsAdminEnrollment" />
+   <section v-else-if="browserPreview" class="surface" aria-labelledby="browser-access-preview-heading">
+    <div class="surface-heading"><h3 id="browser-access-preview-heading">HTTPS browser access</h3><span class="pill">Preview only</span></div>
+    <p class="note">No live browser devices or certificate requests are shown. Enrollment actions are available only in the native Worker.</p>
+    <label class="note" for="browser-preview-csr">Public certificate request (PEM)</label>
+    <textarea id="browser-preview-csr" rows="3" disabled placeholder="Public certificate request"></textarea>
+    <div class="actions"><button type="button" disabled>Review request</button></div>
+   </section>
  </article>
 </section>
 <section v-if="tab==='Tunnels'" class="network-panel">
