@@ -72,3 +72,9 @@
 - Real guest boot proves PNG_BATCH_USER_RUNTIME_READY UID=984; DISPATCH_UNCHANGED and PNG_NATIVE_CONSENT_HELPERS_INSTALLED_DISABLED; NO_AGREEMENT_OR_GRANT_CHANGED. Native mr-admin broker read now succeeds against live Kamaji: PNG_AGREEMENT_REVISION=0 ELIGIBLE=False AGREED=False. The expired qualification is correctly ineligible.
 - Exact enrolled Preview running headless, one VM, no Workstation GUI. Certificate-authenticated LAN status: dispatch=False, checking, verified last check-in 2026-12-22 10:25:55 UTC. No live customer job or signed receipt yet.
 - Next: independent fresh exact PNG authorization and qualification, protected delivery to the existing Worker, explicit service consent and first signed live Portal result. Avoid repeated VM power cycles by using a narrowly scoped approved authenticated control-path delivery where possible. No new unrestricted guest admin interface, no reuse of expired grant, no Excel or UI work.
+
+
+## 2026-12-22 15:34 PKT: pull-only grant delivery review
+
+- To avoid repeated VM cycles, reviewed the existing authenticated v4 status extension with a public-only signed grant response belonging solely to the current authenticated enrolled Worker. No new guest listener, remote command or consent route. Server source review 26 tests passed; not deployed.
+- Worker tools/debian-png-grant-delivery.py adds a nonroot exact fixed Kamaji TLS request and root-side read-only verification plan. Separate root-owned local public signer pins are mandatory; a server-provided key cannot replace them. It reuses the exact pinned dual-signed activation verifier, tests wrong keys, tamper/expiry and exact authenticated request. Four tests passed; no guest installation or activation from this review. No keys, credentials or signed grants in Git. Next complete guarded server overlay and separately authorized local trust enrollment and activation; no current live Portal job.
