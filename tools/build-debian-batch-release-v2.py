@@ -105,7 +105,7 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
         emit(root, f"usr/share/doc/{PACKAGE}/BUILD-SHA256", (expected + "\n").encode("ascii"), 0o644)
         if review_tools is not None:
             hashes = []
-            helpers=("qualify-batch-recipes.py", "session-route-proof-worker.py",
+            helpers=("qualify-batch-recipes.py", "word-sample-pdf-fingerprint.py", "session-route-proof-worker.py",
                      "debian-batch-release-import.py", "debian-batch-agreements.py",
                      "session-route-host-health.py", "session-route-supervisor.py")
             if relay_tools:
@@ -113,7 +113,7 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
             if origin_gateway:
                 helpers+=("session-route-origin-gateway.py","session-route-group-plan.py")
             if group_stage:
-                helpers+=("session-route-group-stage.py","session-route-container-start.py","word-sample-pdf-fingerprint.py")
+                helpers+=("session-route-group-stage.py","session-route-container-start.py","session-route-capacity-report.py")
             for helper in helpers:
                 source = review_tools / helper
                 if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:

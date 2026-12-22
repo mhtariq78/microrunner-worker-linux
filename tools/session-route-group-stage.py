@@ -140,7 +140,7 @@ def main():
             return True
         except OSError:return False
     cpu,ram=sup.health.resources()
-    h=group.Headroom(ram+group.CONTROL_RESERVE_MIB,os.cpu_count()*1000*(100-cpu)//100,shutil.disk_usage(ROOT).free)
+    h=group.Headroom(ram+group.CONTROL_RESERVE_MIB,max(0,os.cpu_count()*1000*(100-cpu)//100-group.CONTROL_CPU_RESERVE_MILLI),shutil.disk_usage(ROOT).free)
     report=group.plan(raw,public,build,h,image_ready=image_ready,port_available=port_available,now=int(time.time()))
     if a.stage_reviewed_sha256 is None:
         print(json.dumps({"group_sha256":digest,**report},sort_keys=True));return int(bool(report["holds"]))

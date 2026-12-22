@@ -25,6 +25,7 @@ loader=SourceFileLoader("mr_session_route_supervisor",str(Path(__file__).with_na
 spec=spec_from_loader(loader.name,loader);sup=module_from_spec(spec);sys.modules[spec.name]=sup;loader.exec_module(sup)
 ROOT=Path("/var/lib/microrunner-session")
 CONTROL_RESERVE_MIB=512
+CONTROL_CPU_RESERVE_MILLI=250
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ def plan(raw,public,build,headroom,*,image_ready,port_available,now):
     return {"schema":1,"dispatch_authority":False,"worker":hashlib.sha256(public).hexdigest()[:32],
             "build":build,"status":"PLAN_HELD" if held else "SIGNED_GROUP_PLAN_READY_NOT_STAGED",
             "required_memory_mib":ram,"allocatable_memory_mib":allocatable,"control_reserve_mib":CONTROL_RESERVE_MIB,
-            "required_cpu_milli":cpu,"allocatable_cpu_milli":headroom.allocatable_cpu_milli,
+            "required_cpu_milli":cpu,"allocatable_cpu_milli":headroom.allocatable_cpu_milli,"control_cpu_reserve_milli":CONTROL_CPU_RESERVE_MILLI,
             "disk_free_bytes":headroom.disk_free_bytes,"routes":routes,"holds":held,
             "requires_actual_tunnel_origin_consent_and_capacity_recheck":True}
 
@@ -97,7 +98,7 @@ def main():
     cpu,_=sup.health.resources()
     values=[int(line.split()[1])//1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemAvailable:")]
     if len(values)!=1 or not os.cpu_count():raise ValueError("Host resource measurements unavailable")
-    headroom=Headroom(values[0],os.cpu_count()*1000*(100-cpu)//100,shutil.disk_usage(ROOT).free)
+    headroom=Headroom(values[0],max(0,os.cpu_count()*1000*(100-cpu)//100-CONTROL_CPU_RESERVE_MILLI),shutil.disk_usage(ROOT).free)
     pod=("/usr/bin/podman","--remote=false")
     if subprocess.check_output((*pod,"info","--format","{{.Host.Security.Rootless}}|{{.Host.CgroupsVersion}}"),timeout=5,stderr=subprocess.DEVNULL).strip()!=b"true|v2":
         raise ValueError("Expected actual rootless cgroups v2")
