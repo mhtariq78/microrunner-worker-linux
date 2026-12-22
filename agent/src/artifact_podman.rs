@@ -51,11 +51,13 @@ pub(crate) fn plan(claim:&ArtifactRequest<'_>,recipe:&QualifiedOci<'_>,now:u64,
     };
     if !(32..=4096).contains(&recipe.memory_mib)||!(100..=2000).contains(&recipe.cpu_milli)
         || !(1..=55).contains(&recipe.seconds){return Err(Block::Limits)}
+    let word_sample=recipe.service=="word-to-pdf" && recipe.variant=="built-in-sample-to-pdf-v1";
+    if word_sample && recipe.memory_mib<512{return Err(Block::Limits)}
     let seconds=recipe.seconds.min(remaining as u32-2);
     let mut argv=[
         "--remote=false","run","--rm","--pull=never","--interactive","--network=none","--read-only",
-        "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=64","--user=65532:65532",
-        "--log-driver=none","--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=32m","--ulimit=nofile=256:256"
+        "--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=64",if word_sample {"--user=65534:65534"} else {"--user=65532:65532"},
+        "--log-driver=none",if word_sample {"--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777"} else {"--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=32m"},"--ulimit=nofile=256:256"
     ].into_iter().map(str::to_owned).collect::<Vec<_>>();
     argv.push(format!("--memory={}m",recipe.memory_mib));
     argv.push(format!("--memory-swap={}m",recipe.memory_mib));
@@ -73,6 +75,17 @@ mod tests{
     fn claim(service:&str)->ArtifactRequest<'_>{
         ArtifactRequest{manifest_sha256:"manifest",release_sha256:"release",
             deadline:109,service,variant:"still-image-to-png-v1",input:b"input"}
+    }
+    #[test] fn bounded_word_sample_preserves_reviewed_runtime_profile(){
+        let image=format!("sha256:{}","7".repeat(64));
+        let r=QualifiedOci{service:"word-to-pdf",variant:"built-in-sample-to-pdf-v1",manifest:"manifest",release:"release",
+            image_id:&image,memory_mib:512,cpu_milli:800,seconds:20};
+        let mut c=claim(r.service);c.variant=r.variant;
+        let p=plan(&c,&r,100,true,true).unwrap();
+        assert!(p.argv.iter().any(|x|x=="--user=65534:65534"));
+        assert!(p.argv.iter().any(|x|x=="--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777"));
+        assert!(p.argv.iter().any(|x|x=="--memory=512m"));
+        assert_eq!(plan(&c,&QualifiedOci{memory_mib:256,..r},100,true,true).unwrap_err(),Block::Limits);
     }
     #[test] fn exact_recipe_gets_bounded_local_arguments_only(){
         let image=format!("sha256:{}","1".repeat(64));
