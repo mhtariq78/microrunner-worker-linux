@@ -100,7 +100,8 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
         if review_tools is not None:
             hashes = []
             for helper in ("qualify-batch-recipes.py", "session-route-proof-worker.py",
-                           "debian-batch-release-import.py", "debian-batch-agreements.py"):
+                           "debian-batch-release-import.py", "debian-batch-agreements.py",
+                           "session-route-host-health.py", "session-route-supervisor.py"):
                 source = review_tools / helper
                 if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:
                     raise ValueError("Expected reviewed helper " + helper)
