@@ -47,7 +47,9 @@ def emit(root, name, body, mode):
     path.chmod(mode)
 
 
-def package(binary, expected, out, *, version=VERSION, review_tools=None, relay_tools=False, origin_gateway=False):
+def package(binary, expected, out, *, version=VERSION, review_tools=None, relay_tools=False, origin_gateway=False, group_stage=False):
+    if group_stage and not origin_gateway:
+        raise ValueError("Group stage requires reviewed gateway tools")
     if origin_gateway and not relay_tools:
         raise ValueError("Origin gateway requires reviewed relay tools")
     if relay_tools and review_tools is None:
@@ -110,6 +112,8 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
                 helpers+=("session-turn-probe.py","session-relay-ticket.py","session-relay-cache.py")
             if origin_gateway:
                 helpers+=("session-route-origin-gateway.py","session-route-group-plan.py")
+            if group_stage:
+                helpers+=("session-route-group-stage.py","session-route-container-start.py")
             for helper in helpers:
                 source = review_tools / helper
                 if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:
@@ -143,9 +147,10 @@ def main():
     p.add_argument("--review-tools", type=Path)
     p.add_argument("--include-session-relay-tools", action="store_true")
     p.add_argument("--include-session-origin-gateway", action="store_true")
+    p.add_argument("--include-session-group-stage", action="store_true")
     a = p.parse_args()
     try:
-        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools, relay_tools=a.include_session_relay_tools, origin_gateway=a.include_session_origin_gateway))
+        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools, relay_tools=a.include_session_relay_tools, origin_gateway=a.include_session_origin_gateway, group_stage=a.include_session_group_stage))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         p.error(str(e))
 

@@ -39,7 +39,7 @@ def unique(pairs):
     return d
 
 
-def assert_runtime(pin,raw):
+def assert_runtime(pin,raw,*,running=True):
     """Require the exact running rootless network-none constrained container.
 
     No mutable tag or service request can choose a container here.
@@ -49,7 +49,7 @@ def assert_runtime(pin,raw):
     c=doc[0];h=c["HostConfig"];cfg=c["Config"];state=c["State"]
     image=c["Image"]
     if type(image) is str and not image.startswith("sha256:"):image="sha256:"+image
-    if (c["Id"]!=pin.container or image!=pin.image or state["Running"] is not True or state.get("Paused") is not False
+    if (c["Id"]!=pin.container or image!=pin.image or state["Running"] is not running or state.get("Paused") is not False
         or h["NetworkMode"]!="none" or h["ReadonlyRootfs"] is not True or h["Privileged"] is not False
         or cfg["User"]!="65532:65532" or type(h["Memory"]) is not int or not 0<h["Memory"]<=pin.memory_mib*1024*1024
         or type(h["PidsLimit"]) is not int or not 0<h["PidsLimit"]<=128 or h.get("CapAdd") not in (None,[])
