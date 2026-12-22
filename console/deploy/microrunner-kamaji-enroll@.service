@@ -1,0 +1,26 @@
+[Unit]
+Description=MicroRunner local Kamaji enrollment session
+
+[Service]
+User=mr-vps-preview
+Group=mr-vps-preview
+Type=exec
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/microrunner/kamaji-ui-enroll.py preview
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/mr-vps-preview
+RuntimeMaxSec=24
+TasksMax=10
+MemoryMax=80M

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+import importlib.util
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import re
+import socket
+import unittest
+from unittest.mock import patch
+
+spec=importlib.util.spec_from_file_location("kamaji_enroll",Path(__file__).with_name("kamaji-ui-enroll.py"))
+sut=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sut)
+
+class Key:
+    def public_key(self): return self
+    def public_bytes_raw(self): return b"k"*32
+
+ID=hashlib.sha256(b"k"*32).hexdigest()[:32]
+OLD={"worker_id":ID,"credential":"e"*43}
+NEW={"worker_id":ID,"credential":"n"*43}
+CODE="A"*26
+class Dir:
+    def __init__(self, old=None):
+        self.old=old
+        self.data={"canary-ed25519.key": b"raw"} if old else {}
+    @contextmanager
+    def locked(self): yield
+    def session(self): return self.old or {}
+    def read(self,n): return self.data.get(n)
+    def save(self,n,data,replace=False): self.data[n]=data
+    def key(self,create=False):
+        if create: self.data["canary-ed25519.key"]=b"raw"
+        return Key()
+    def set_session(self,data): self.old=data
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        self.sent=[]
+        self.phase="pending_approval"
+        self.active=False
+        self.net={
+            "is_match":lambda p,v: p.fullmatch(v), "EMAIL":re.compile(r"[^@]+@test\.local"),
+            "request":lambda k,e,t,n:self.sent.append(e),
+            "verify":lambda k,c,n:{"worker_id":ID,"pending":"p"*43},
+            "approval":lambda s,n:(self.phase,NEW if self.phase=="checking" else None),
+            "heartbeat":self.heartbeat, "HTTPS":object,
+        }
+        self.clock=1000
+        self.d=Dir(OLD.copy())
+    def heartbeat(self,s,n):
+        if s==NEW or self.active: return "checking"
+        raise ValueError("Kamaji rejected the request (HTTP 403)")
+    def do(self,action,**kw):
+        result=sut.process(self.net,self.d,{"action":action,**kw},lambda:self.clock)
+        self.assertNotIn("credential",result)
+        self.assertNotIn("pending",result)
+        return result["state"]
+    def start(self):
+        self.assertEqual("code_sent",self.do("request",email="user@test.local"))
+    def test_agreements_status_only_and_no_secret_projection(self):
+        fixture = {"revision": 4, "services": [
+            {"id":"image-reducer", "label":"Image Reducer", "reason":"", "enabled":True, "selectable":True},
+            {"id":"legacy-only", "label":"Legacy only", "reason":"", "enabled":True, "selectable":True}],
+            "podman_agreements":[{"service":"image-reducer","runtime":"linux-podman",
+                                  "opted_in":True,"selectable":False,"reason":"Needs qualification"}],
+            "credential":"must not escape"}
+        with patch.object(sut, "fixed_post", return_value=fixture) as http:
+            reply=sut.process(self.net,self.d,{"action":"agreements"},lambda:self.clock)
+            self.assertEqual(http.call_args.args[1:],("/worker/v1/hostable/status",{},200,OLD["credential"]))
+            self.assertEqual(reply["state"],"agreements_view")
+            self.assertEqual(reply["agreements"]["revision"],4)
+            self.assertTrue(reply["agreements"]["rows"][0]["agreed"])
+            self.assertFalse(reply["agreements"]["rows"][0]["eligible"])
+            self.assertFalse(reply["agreements"]["rows"][1]["agreed"])
+            self.assertNotIn("credential", json.dumps(reply))
+            self.assertEqual(self.d.session(),OLD)
+            before=http.call_count
+            with self.assertRaises(sut.Refused): self.do("agreements", enabled=["image-reducer"])
+            self.assertEqual(http.call_count,before)
+        fixture["podman_agreements"] *= 2
+        with patch.object(sut,"fixed_post",return_value=fixture), self.assertRaises(sut.Refused):
+            sut.agreement_snapshot(self.net,OLD)
+
+    def test_agreements_uses_exact_read_only_wire(self):
+        from types import SimpleNamespace
+        net=SimpleNamespace(origin="example.test",port=443,ssl=object())
+        with patch.object(sut.http.client,"HTTPSConnection") as factory:
+            conn=factory.return_value
+            response=conn.getresponse.return_value
+            response.status=200
+            response.getheader.return_value="application/json"
+            response.read.return_value=b'{"revision":1,"services":[]}'
+            self.assertEqual(sut.fixed_post(net,"/worker/v1/hostable/status",{},200,OLD["credential"])["revision"],1)
+            self.assertEqual(conn.request.call_args.args,("POST","/worker/v1/hostable/status"))
+            self.assertEqual(conn.request.call_args.kwargs["headers"]["X-MicroRunner-Agreement"],"4")
+            self.assertEqual(conn.request.call_args.kwargs["headers"]["Authorization"],"Bearer "+OLD["credential"])
+            self.assertEqual(conn.request.call_args.kwargs["body"],b"{}")
+            with self.assertRaises(sut.Refused):
+                sut.fixed_post(net,"/worker/v1/hostable/save",{},200,OLD["credential"])
+            self.assertEqual(factory.call_count,1)
+
+    def test_same_key_relinked_after_approval_only(self):
+        self.start()
+        self.start()
+        self.assertEqual(self.sent,["user@test.local"])
+        self.assertEqual("pending_approval",self.do("verify",code=CODE))
+        self.assertEqual("pending_approval",self.do("approval"))
+        self.assertEqual(self.d.session(),OLD)
+        self.phase="checking"
+        self.assertEqual("checking",self.do("approval"))
+        self.assertEqual(self.d.session(),NEW)
+        self.assertEqual(self.d.read("canary-ed25519.key"),b"raw")
+    def test_first_connect_can_create_key_but_not_session(self):
+        self.d=Dir()
+        self.assertEqual("not_linked",self.do("status"))
+        self.start()
+        self.assertEqual(self.d.session(),{})
+        self.assertEqual("pending_approval",self.do("verify",code=CODE))
+        self.phase="checking"
+        self.assertEqual("checking",self.do("approval"))
+        self.assertEqual(self.d.session(),NEW)
+    def test_current_worker_does_not_get_another_code(self):
+        self.active=True
+        self.assertEqual("checking",self.do("request",email="user@test.local"))
+        self.assertEqual(self.sent,[])
+    def test_expired_code_and_admin_rejection_leave_old_state(self):
+        self.start()
+        self.clock+=600
+        self.assertEqual("expired",self.do("verify",code=CODE))
+        self.start()
+        self.assertEqual("pending_approval",self.do("verify",code=CODE))
+        self.phase="rejected"
+        self.assertEqual("rejected",self.do("approval"))
+        self.assertEqual(self.d.session(),OLD)
+    def test_different_identity_or_malformed_command_never_sends(self):
+        self.d.old={"worker_id":"f"*32, "credential":"e"*43}
+        with self.assertRaises(sut.Refused):
+            self.do("request",email="user@test.local")
+        with self.assertRaises(sut.Refused):
+            self.do("verify",code="?",credential="x")
+        self.assertEqual(self.sent,[])
+    def test_initial_profile_optional_lease_matches_windows_signature_fields(self):
+        key=Key()
+        profile={"worker_name":"Fixture","operator_name":"Operator","email":"user@test.local",
+                 "phone":"","city":"","country":"","site":"","address":""}
+        terms={"unit":"years","amount":2,"on_expiry":"notify_and_relink"}
+        def signed(b):
+            self.assertIn(b"\0years:2:notify_and_relink",b)
+            self.assertTrue(b.startswith(b"microrunner-worker-operator-request-profile-lease-v1\0"))
+            return b"s"*64
+        key.sign=signed
+        def wire(net, route, payload, wanted):
+            self.assertEqual(route,"/worker/v1/operator-enrollment/request-profile-lease")
+            self.assertEqual(wanted,202)
+            self.assertEqual(payload["requested_lease"],terms)
+            self.assertEqual(json.loads(payload["profile_json"]),profile)
+            self.assertIn("signature",payload)
+            return {"worker_id":ID,"state":"awaiting_code"}
+        with patch.object(sut,"fixed_post",side_effect=wire):
+            sut.profile_request(key,"user@test.local",1000,object(),profile,terms)
+
+    def test_lease_proof_includes_exact_current_revision_and_returns_only_public_fields(self):
+        key=Key()
+        cmd={"action":"request","unit":"years","amount":2,"on_expiry":"relink","expected_revision":7}
+        def signed(b):
+            self.assertEqual(b,("microrunner-enrollment-lease-v1\0"+OLD["credential"]+"\0"+"1000"+"\0request:years:2:relink:7").encode())
+            return b"s"*64
+        key.sign=signed
+        pending={"request_id":"a"*32,"unit":"years","amount":2,"on_expiry":"relink","expected_revision":7,"requested_at":1000}
+        def wire(net, route, payload, wanted, token, proof):
+            self.assertEqual((route,payload,wanted,token),("/worker/v1/enrollment-lease",cmd,200,OLD["credential"]))
+            self.assertRegex(proof,r"^1000\.[A-Za-z0-9_-]{86}$")
+            return {"active":True,"expires_at":5000,"server_time":1000,"revision":7,"max_months":36,
+                    "unit":"months","amount":1,"on_expiry":"notify_and_relink",
+                    "pending_request":pending,"credential":"must never leave broker"}
+        with patch.object(sut,"fixed_post",side_effect=wire):
+            view=sut.lease_request(self.net,OLD,key,cmd,1000)
+        self.assertEqual(view["revision"],7)
+        self.assertEqual(view["expires_at"],5000)
+        self.assertEqual(view["pending_request"],pending)
+        self.assertNotIn("credential",view)
+        with self.assertRaises(sut.Refused):
+            sut.lease_terms({**cmd,"amount":4},managed=True)
+
+    def test_untrusted_local_peer_refused_before_reading_request(self):
+        from types import SimpleNamespace
+        a,b=socket.socketpair()
+        with a,b,patch.object(sut.pwd,"getpwnam",return_value=SimpleNamespace(pw_uid=999_999)):
+            b.sendall(b'{"action":"status"}\n')
+            with self.assertRaisesRegex(sut.Refused,"local_admin_required"):
+                sut.receive(a)
+
+if __name__=="__main__": unittest.main()

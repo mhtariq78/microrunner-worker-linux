@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Small local-only bridge for the existing Kamaji operator enrollment."""
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import socket
+import struct
+import time
+
+MAX = 2048
+PENDING = "kamaji-ui-enrollment.json"
+MAX_AGE = 600
+APPROVAL_AGE = 48 * 3600
+REQUEST_FIELDS = {"status": {"action"}, "request": {"action", "email"},
+                  "verify": {"action", "code"}, "approval": {"action"}, "lease": {"action", "lease"}, "agreements": {"action"}}
+CONFIGS = {
+    "preview": ("/opt/mr-vps-preview/debian-kamaji-link-canary.py", "/var/lib/mr-vps-preview", "mr-vps-preview"),
+    "standard": ("/usr/libexec/microrunner/debian-kamaji-link-canary.py", "/var/lib/microrunner/production-enrollment", "microrunner-worker"),
+}
+
+
+class Refused(ValueError):
+    def __init__(self, state):
+        self.state = state
+
+
+def receive(sock):
+    peer = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    if peer[1] != pwd.getpwnam("mr-admin").pw_uid:
+        raise Refused("local_admin_required")
+    sock.settimeout(3)
+    buf = bytearray()
+    while len(buf) <= MAX:
+        more = sock.recv(min(512, MAX + 1 - len(buf)))
+        if not more:
+            break
+        buf.extend(more)
+        if b"\n" in buf:
+            break
+    if not buf.endswith(b"\n") or len(buf) > MAX or buf.count(b"\n") != 1:
+        raise Refused("invalid_request")
+    def unique(items):
+        value = dict(items)
+        if len(value) != len(items):
+            raise Refused("invalid_request")
+        return value
+    return json.loads(buf, object_pairs_hook=unique)
+
+
+def validate(req):
+    if not isinstance(req, dict) or not isinstance(req.get("action"), str):
+        raise Refused("invalid_request")
+    fields = REQUEST_FIELDS.get(req["action"])
+    if set(req) != fields and not (req["action"] == "request" and set(req) in (fields | {"profile"}, fields | {"profile", "requested_lease"})):
+        raise Refused("invalid_request")
+    if "lease" in req and req["lease"] != {"action":"status"}:
+        lease_terms(req["lease"], managed=True)
+    if "email" in req and (not isinstance(req["email"], str) or len(req["email"]) > 254):
+        raise Refused("invalid_request")
+    if "code" in req and (not isinstance(req["code"], str) or re.fullmatch(r"[A-Z2-7]{26}", req["code"]) is None):
+        raise Refused("invalid_code")
+    return req["action"]
+
+
+def lease_terms(terms, managed=False):
+    keys = {"unit", "amount", "on_expiry"} | ({"action", "expected_revision"} if managed else set())
+    if type(terms) is not dict or set(terms) != keys:
+        raise Refused("invalid_lease")
+    unit, amount, end = (terms[k] for k in ("unit", "amount", "on_expiry"))
+    if (unit not in ("months", "years") or type(amount) is not int or
+            not 1 <= amount <= (3 if unit == "years" else 36) or end not in ("notify_and_relink", "relink")):
+        raise Refused("invalid_lease")
+    scope = f"{unit}:{amount}:{end}"
+    if managed:
+        rev = terms["expected_revision"]
+        if terms["action"] not in ("refresh", "request") or type(rev) is not int or not 0 <= rev < 2**53-1:
+            raise Refused("invalid_lease")
+        scope = f"{terms['action']}:{scope}:{rev}"
+    return scope
+
+
+PROFILE_LIMITS = {"worker_name":96, "operator_name":96, "email":254, "phone":48,
+                  "city":80, "country":80, "site":96, "address":400}
+
+
+def profile_request(key, email, now, net, profile, requested):
+    if type(profile) is not dict or set(profile) != set(PROFILE_LIMITS):
+        raise Refused("invalid_profile")
+    if any(not isinstance(v, str) or len(v)>PROFILE_LIMITS[k] or any(ord(c)<32 for c in v) for k,v in profile.items()):
+        raise Refused("invalid_profile")
+    clean = {k:v.strip() for k,v in profile.items()}
+    if not clean["worker_name"] or not clean["operator_name"] or clean["email"].lower() != email:
+        raise Refused("invalid_profile")
+    clean["email"] = email
+    encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode()) > 1600:
+        raise Refused("invalid_profile")
+    public = base64.b64encode(key.public_key().public_bytes_raw()).decode("ascii")
+    prefix = "microrunner-worker-operator-request-profile"
+    scope = lease_terms(requested) if requested is not None else None
+    fields = (public, email, str(now), encoded)
+    route = "/worker/v1/operator-enrollment/request"
+    if scope is not None:
+        fields += (scope,)
+        prefix += "-lease"
+        route += "-profile-lease"
+    signature = key.sign((prefix + "-v1\0" + "\0".join(fields)).encode("utf-8"))
+    payload = {"public_key":public, "email":email, "timestamp":now,
+               "signature":base64.b64encode(signature).decode("ascii"), "profile_json":encoded}
+    if requested is not None:
+        payload["requested_lease"] = requested
+    reply = fixed_post(net, route, payload, 202)
+    if reply.get("worker_id") != enrolled_id(key) or reply.get("state") != "awaiting_code":
+        raise Refused("service_unavailable")
+
+
+def fixed_post(net, route, payload, wanted, auth=None, proof=None):
+    if route not in {"/worker/v1/operator-enrollment/request", "/worker/v1/operator-enrollment/request-profile-lease",
+                     "/worker/v1/enrollment-lease", "/worker/v1/hostable/status"}:
+        raise Refused("invalid_request")
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(body) > (256 if proof else 3000):
+        raise Refused("invalid_request")
+    header = {"Content-Type":"application/json","Accept":"application/json","Connection":"close"}
+    if route.endswith("/hostable/status"):
+        if payload != {} or proof or not auth:
+            raise Refused("invalid_request")
+        header["X-MicroRunner-Agreement"] = "4"
+        header["Authorization"] = "Bearer " + auth
+    if proof:
+        header["Authorization"] = "Bearer " + auth
+        header["X-MicroRunner-Worker-Renewal"] = proof
+    conn = http.client.HTTPSConnection(net.origin, net.port, context=net.ssl, timeout=7)
+    try:
+        conn.request("POST", route, body=body, headers=header)
+        reply = conn.getresponse()
+        if route.endswith("/enrollment-lease"):
+            if reply.status in (403, 404):
+                raise Refused("lease_unavailable")
+            if reply.status == 409:
+                raise Refused("lease_conflict")
+        if reply.status == 429:
+            raise Refused("rate_limited")
+        if reply.status != wanted or reply.getheader("Content-Type","").split(";")[0].strip() != "application/json":
+            raise Refused("service_unavailable")
+        limit = 32768 if route.endswith("/hostable/status") else 4096
+        raw = reply.read(limit + 1)
+        if len(raw) > limit:
+            raise Refused("service_unavailable")
+        def unique(pairs):
+            v=dict(pairs)
+            if len(v)!=len(pairs):
+                raise Refused("service_unavailable")
+            return v
+        parsed=json.loads(raw,object_pairs_hook=unique)
+        if type(parsed) is not dict:
+            raise Refused("service_unavailable")
+        return parsed
+    finally:
+        conn.close()
+
+
+def agreement_snapshot(api, old):
+    # This is the same read-only status request as the Windows worker. The
+    # receipt remains separate from job admission; never transmit local data.
+    if not old:
+        raise Refused("not_linked")
+    token = old["credential"]
+    if type(token) is not str or re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is None:
+        raise Refused("agreements_unavailable")
+    data = fixed_post(api["HTTPS"](), "/worker/v1/hostable/status", {}, 200, token)
+    rev, catalog = data.get("revision"), data.get("services")
+    if type(rev) is not int or not 0 <= rev <= 2**53-1 or type(catalog) is not list or len(catalog) > 32:
+        raise Refused("agreements_unavailable")
+
+    def clean(value, limit, empty=True):
+        if type(value) is not str or len(value) > limit or (not empty and not value) or any(not c.isprintable() for c in value):
+            raise Refused("agreements_unavailable")
+        return value
+
+    def read_id(value):
+        if type(value) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value) is None:
+            raise Refused("agreements_unavailable")
+        return value
+
+    lanes = {}
+    raw = data.get("podman_agreements", [])
+    if type(raw) is not list or len(raw) > 32:
+        raise Refused("agreements_unavailable")
+    for row in raw:
+        if type(row) is not dict or row.get("runtime") != "linux-podman":
+            raise Refused("agreements_unavailable")
+        name = read_id(row.get("service"))
+        if name in lanes or type(row.get("selectable")) is not bool or type(row.get("opted_in")) is not bool:
+            raise Refused("agreements_unavailable")
+        lanes[name] = {"eligible": row["selectable"], "agreed": row["opted_in"], "reason": clean(row.get("reason"), 256)}
+
+    result, seen = [], set()
+    for item in catalog:
+        if type(item) is not dict:
+            raise Refused("agreements_unavailable")
+        name = read_id(item.get("id"))
+        if name in seen:
+            raise Refused("agreements_unavailable")
+        seen.add(name)
+        lane = lanes.pop(name, None)
+        if lane is None:
+            why = clean(item.get("reason"), 256)
+            lane = {"eligible": False, "agreed": False, "reason": why or "Kamaji has not confirmed a Debian Podman agreement for this service."}
+        result.append({"id": name, "label": clean(item.get("label"), 72, False), **lane})
+    # The Podman agreement catalog can contain released IDs absent from the
+    # legacy display list. Keep their stable ID, never guess their labels.
+    result.extend({"id": name, "label": name, **lane} for name, lane in sorted(lanes.items()))
+    if len(result) > 48:
+        raise Refused("agreements_unavailable")
+    return {"revision": rev, "rows": result}
+
+
+def lease_request(api, old, key, command, stamp):
+    if not old:
+        raise Refused("not_linked")
+    scope = "status" if command == {"action":"status"} else lease_terms(command, managed=True)
+    token = old["credential"]
+    signed = key.sign(f"microrunner-enrollment-lease-v1\0{token}\0{stamp}\0{scope}".encode("ascii"))
+    proof = f"{stamp}." + base64.urlsafe_b64encode(signed).decode("ascii").rstrip("=")
+    data = fixed_post(api["HTTPS"](), "/worker/v1/enrollment-lease", command, 200, token, proof)
+    # Copy only the fields the Windows UI expects. Never project a server token.
+    names={"active","expires_at","server_time","revision","unit","amount","on_expiry","max_months"}
+    if not names.issubset(data):
+        raise Refused("service_unavailable")
+    view={k:data[k] for k in names}
+    if (type(view["active"]) is not bool or any(type(view[k]) is not int or not 0 <= view[k] < 2**53
+            for k in ("expires_at","server_time","revision","max_months")) or not 1 <= view["max_months"]<=36
+            or view["on_expiry"] not in ("notify_and_relink","relink")):
+        raise Refused("service_unavailable")
+    if view["unit"] is None:
+        if view["amount"] is not None:
+            raise Refused("service_unavailable")
+    else:
+        lease_terms({k:view[k] for k in ("unit","amount","on_expiry")})
+    pending = data.get("pending_request")
+    if pending is not None:
+        fields={"request_id","unit","amount","on_expiry","expected_revision","requested_at"}
+        if type(pending) is not dict or set(pending)!=fields or not isinstance(pending["request_id"],str) \
+                or not re.fullmatch(r"[a-f0-9]{32}",pending["request_id"]) or any(type(pending[k]) is not int or not 0 <= pending[k] < 2**53 for k in ("expected_revision","requested_at")):
+            raise Refused("service_unavailable")
+        lease_terms({k:pending[k] for k in ("unit","amount","on_expiry")})
+        view["pending_request"]=pending
+    return view
+
+
+def enrolled_id(key):
+    return hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:32]
+
+
+def load_attempt(d, ident, now):
+    raw = d.read(PENDING)
+    if not raw or raw == b"{}":
+        return None
+    v = json.loads(raw)
+    if type(v) is not dict or set(v) != {"worker_id", "state", "stamp", "pending"}:
+        raise Refused("service_unavailable")
+    if v["worker_id"] != ident or type(v["stamp"]) is not int or v["stamp"] > now:
+        raise Refused("service_unavailable")
+    if not (v["state"] == "code_sent" and v["pending"] is None
+            or v["state"] == "pending_approval" and isinstance(v["pending"], str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", v["pending"])):
+        raise Refused("service_unavailable")
+    return v if now - v["stamp"] < (APPROVAL_AGE if v["state"] == "pending_approval" else MAX_AGE) else None
+
+
+def save_attempt(d, v):
+    d.save(PENDING, json.dumps(v, separators=(",", ":")).encode(), replace=True)
+
+
+def response(state, ident=None, relink=False):
+    return {"state": state, "worker_id": ident, "relink": relink}
+
+
+def process(api, d, req, clock=lambda: int(time.time())):
+    action = validate(req)
+    now = clock()
+    with d.locked():
+        old = d.session()
+        if old and set(old) != {"worker_id", "credential"}:
+            raise Refused("other_enrollment_pending")
+        raw_key = d.read("canary-ed25519.key")
+        if not raw_key:
+            if old:
+                raise Refused("service_unavailable")
+            if action != "request":
+                return response("not_linked")
+            email = req["email"].strip().lower()
+            if not api["is_match"](api["EMAIL"], email):
+                raise Refused("invalid_email")
+            key = d.key(create=True)
+        else:
+            key = d.key()
+        ident = enrolled_id(key)
+        relink = bool(old)
+        if relink and old["worker_id"] != ident:
+            raise Refused("service_unavailable")
+        attempt = load_attempt(d, ident, now)
+
+        if action == "agreements":
+            return {**response("agreements_view", ident, relink), "agreements": agreement_snapshot(api, old)}
+
+        if action == "lease":
+            return {**response("lease_view", ident, relink), "lease": lease_request(api, old, key, req["lease"], now)}
+
+        if action == "status":
+            if attempt:
+                return response(attempt["state"], ident, relink)
+            return response("registered" if relink else "not_linked", ident, relink)
+
+        if action == "request":
+            if attempt:
+                return response(attempt["state"], ident, relink)
+            email = req["email"].strip().lower()
+            if not api["is_match"](api["EMAIL"], email):
+                raise Refused("invalid_email")
+            net = api["HTTPS"]()
+            if relink:
+                try:
+                    api["heartbeat"](old, net)
+                    return response("checking", ident, True)
+                except ValueError as exc:
+                    if str(exc) != "Kamaji rejected the request (HTTP 403)":
+                        raise
+            if "profile" in req:
+                profile_request(key, email, now, net, req["profile"], req.get("requested_lease"))
+            else:
+                api["request"](key, email, now, net)
+            save_attempt(d, {"worker_id": ident, "state": "code_sent", "stamp": now, "pending": None})
+            return response("code_sent", ident, relink)
+
+        if not attempt:
+            return response("expired", ident, relink)
+        if action == "verify":
+            if attempt["state"] == "pending_approval":
+                return response("pending_approval", ident, relink)
+            try:
+                result = api["verify"](key, req["code"], api["HTTPS"]())
+            except ValueError as exc:
+                if str(exc) == "Kamaji rejected the request (HTTP 403)":
+                    raise Refused("code_rejected") from None
+                raise
+            if result["worker_id"] != ident:
+                raise Refused("service_unavailable")
+            save_attempt(d, {"worker_id": ident, "state": "pending_approval", "stamp": clock(), "pending": result["pending"]})
+            return response("pending_approval", ident, relink)
+
+        if attempt["state"] != "pending_approval":
+            return response("code_sent", ident, relink)
+        net = api["HTTPS"]()
+        try:
+            phase, candidate = api["approval"]({"worker_id": ident, "pending": attempt["pending"]}, net)
+        except ValueError as exc:
+            if str(exc) == "Kamaji rejected the request (HTTP 403)":
+                save_attempt(d, {})
+                return response("expired", ident, relink)
+            raise
+        if phase == "pending_approval":
+            return response(phase, ident, relink)
+        if phase == "rejected":
+            save_attempt(d, {})
+            return response(phase, ident, relink)
+        if phase != "checking" or not candidate or candidate["worker_id"] != ident:
+            raise Refused("service_unavailable")
+        if api["heartbeat"](candidate, net) != "checking":
+            raise Refused("service_unavailable")
+        d.set_session(candidate)
+        save_attempt(d, {})
+        return response("checking", ident, relink)
+
+
+def main():
+    import sys
+    with socket.socket(fileno=os.dup(0)) as sock:
+        try:
+            req = receive(sock)
+            validate(req)
+            tool, state, user = CONFIGS[sys.argv[1]]
+            if len(sys.argv) != 2 or os.geteuid() != pwd.getpwnam(user).pw_uid or os.geteuid() == 0:
+                raise Refused("service_unavailable")
+            if Path(tool).resolve(strict=True) != Path(tool) or Path(tool).stat().st_uid != 0:
+                raise Refused("service_unavailable")
+            api = runpy.run_path(tool)
+            result = process(api, api["State"](state), req)
+        except Refused as exc:
+            result = response(exc.state)
+        except BlockingIOError:
+            result = response("busy")
+        except (ValueError, OSError, KeyError, IndexError, TypeError, RecursionError, ImportError, http.client.HTTPException):
+            result = response("service_unavailable")
+        try:
+            sock.settimeout(2)
+            sock.sendall(json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode() + b"\n")
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

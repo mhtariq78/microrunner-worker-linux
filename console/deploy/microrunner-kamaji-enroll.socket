@@ -1,0 +1,14 @@
+[Unit]
+Description=MicroRunner local Kamaji enrollment socket
+
+[Socket]
+ListenStream=/run/microrunner-kamaji-enroll.sock
+SocketUser=root
+SocketGroup=mr-admin
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
