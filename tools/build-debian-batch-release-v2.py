@@ -47,13 +47,16 @@ def emit(root, name, body, mode):
     path.chmod(mode)
 
 
-def package(binary, expected, out):
+def package(binary, expected, out, *, version=VERSION, review_tools=None):
+    if type(version) is not str or not re.fullmatch(r"0\.1\.[1-9][0-9]*~[a-z0-9]+", version):
+        raise ValueError("Invalid review package version")
+    name = f"{PACKAGE}_{version}_amd64.deb"
     if not re.fullmatch(r"[0-9a-f]{64}", expected) or binary.is_symlink() or not binary.is_file():
         raise ValueError("Require a regular, digest-pinned binary")
     if not 0 < binary.stat().st_size <= 64 * 1024 * 1024:
         raise ValueError("Unexpected binary size")
-    if out.name != NAME or out.exists() or out.is_symlink():
-        raise ValueError("Require new output named " + NAME)
+    if out.name != name or out.exists() or out.is_symlink():
+        raise ValueError("Require new output named " + name)
     installed = binary.read_bytes()
     if hashlib.sha256(installed).hexdigest() != expected:
         raise ValueError("Worker binary digest mismatch")
@@ -76,7 +79,7 @@ def package(binary, expected, out):
     abi = ".".join(map(str, glibc))
     deps = f"libc6 (>= {abi}), podman, ca-certificates" + (", libgcc-s1" if "libgcc_s.so.1" in needed else "")
     control = f"""Package: {PACKAGE}
-Version: {VERSION}
+Version: {version}
 Architecture: amd64
 Maintainer: MicroRunner Lab <lab@microrunner.invalid>
 Section: utils
@@ -94,11 +97,23 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
         emit(root, SERVICE, UNIT.encode("ascii"), 0o644)
         emit(root, "DEBIAN/control", control.encode("ascii"), 0o644)
         emit(root, f"usr/share/doc/{PACKAGE}/BUILD-SHA256", (expected + "\n").encode("ascii"), 0o644)
+        if review_tools is not None:
+            hashes = []
+            for helper in ("qualify-batch-recipes.py", "session-route-proof-worker.py",
+                           "debian-batch-release-import.py", "debian-batch-agreements.py"):
+                source = review_tools / helper
+                if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:
+                    raise ValueError("Expected reviewed helper " + helper)
+                data = source.read_bytes()
+                compile(data, helper, "exec")
+                emit(root, f"usr/share/microrunner/debian-release/tools/{helper}", data, 0o644)
+                hashes.append(hashlib.sha256(data).hexdigest() + "  " + helper)
+            emit(root, f"usr/share/doc/{PACKAGE}/REVIEW-TOOLS-SHA256", ("\n".join(hashes)+"\n").encode("ascii"), 0o644)
         for path in [root, *root.rglob("*")]:
             if path.is_dir():
                 path.chmod(0o755)
             os.utime(path, (EPOCH, EPOCH), follow_symlinks=False)
-        artifact = parent / NAME
+        artifact = parent / name
         command("dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(root), str(artifact))
         contents = command("dpkg-deb", "--contents", str(artifact))
         if not all(("./" + p) in contents for p in (BIN, SERVICE)):
@@ -114,9 +129,11 @@ def main():
     p.add_argument("--binary", type=Path, required=True)
     p.add_argument("--binary-sha256", required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--version", default=VERSION)
+    p.add_argument("--review-tools", type=Path)
     a = p.parse_args()
     try:
-        print(package(a.binary, a.binary_sha256, a.output))
+        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         p.error(str(e))
 
