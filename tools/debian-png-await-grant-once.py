@@ -11,7 +11,7 @@ import sys
 import time
 
 DELIVERY=Path("/opt/microrunner/png-consent-review/debian-png-grant-delivery.py")
-PIN="f6578c653027adf00fe191a2a3bf8811dce816f2c8677e3b50849ced0768b3bc"
+PIN="940e8f43bb0480e7276be3066a3d53825ecb730d4f775c509439904787255987"
 MAX_WINDOW=7200
 
 def await_grant(deadline,invoke,clock=time.time,sleep=time.sleep):
@@ -46,14 +46,14 @@ def main():
     def invoke():
         try:
             result=subprocess.run(["/usr/bin/python3","-I","-B",str(DELIVERY),"--activate-once"],
-                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=200,check=False)
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=285,check=False)
         except subprocess.TimeoutExpired:
             print("PNG_ACTIVATION_OUTCOME_UNVERIFIED_RECONCILE",flush=True)
             return 4
         if result.returncode!=3:
             # Relay only markers, never raw response/tracebacks.
             for line in result.stdout.decode("utf-8",errors="replace").splitlines():
-                if (line.startswith(("PNG_NATIVE_PILOT_STARTED WORKER=","PNG_NATIVE_CONSENT_HELPERS_INSTALLED_DISABLED","PNG_BATCH_USER_RUNTIME_READY"))
+                if (line.startswith(("PNG_NATIVE_PILOT_STARTED WORKER=","KAMAJI_BATCH_SIGNED_POLL_ACCEPTED","PNG_NATIVE_CONSENT_HELPERS_INSTALLED_DISABLED","PNG_BATCH_USER_RUNTIME_READY"))
                     or line in ("PNG_FETCH_RETRY_STATE_BUSY","PNG_FETCH_RETRY_TRANSPORT_NOT_READY","PNG_FETCH_RETRY_HTTP_TEMPORARY",
                                 "PNG_FETCH_HELD_TLS_HELD","PNG_FETCH_HELD_HTTP_CONTENT_HELD","PNG_FETCH_LOCAL_STATE_HELD",
                                 "PNG_FETCH_SUBPROCESS_HELD","PNG_LOCAL_GRANT_VERIFICATION_HELD")

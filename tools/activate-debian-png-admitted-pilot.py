@@ -16,6 +16,7 @@ BASE=Path("/opt/microrunner/png-consent-review")
 TRUST=Path("/etc/microrunner/worker-batch-trust.json")
 GRANTS=Path("/etc/microrunner/worker-batch-grants")
 UNIT="microrunner-debian-batch.service"
+GRANT_ID="image-reducer-png"
 CLI="/usr/libexec/microrunner/debian-png-agreement.py"
 BIN=Path("/opt/microrunner/debian-release/bin/microrunner-debian-worker")
 WORKER="0bc2bfc750b3b857d130a51e66597a65"
@@ -47,7 +48,7 @@ def checked_bundle(raw,now):
     for key,field,domain in ((keys[0],"authorization",b"microrunner-worker-batch-authorization-v1\0"),(keys[1],"qualification",b"microrunner-worker-batch-qualification-v1\0")):
         if not valid_hex(grant[field],128):raise ValueError("Invalid grant signature format")
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(grant[field]),domain+record)
-    trust={"schema":1,"worker":WORKER,"build":BUILD,"kamaji":keys[2],"operator":keys[0],"qualifier":keys[1],"grants":["image-reducer-png.json"]}
+    trust={"schema":1,"worker":WORKER,"build":BUILD,"kamaji":keys[2],"operator":keys[0],"qualifier":keys[1],"grants":[GRANT_ID]}
     return r,grant,trust
 
 def run(*argv,timeout=30):return subprocess.run(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=timeout,check=True).stdout.strip()
@@ -70,6 +71,25 @@ def status(*args):
     m=re.fullmatch(r"PNG_AGREEMENT_REVISION=([0-9]+) ELIGIBLE=(True|False) AGREED=(True|False)",out)
     if not m:raise RuntimeError("Native agreement result unavailable")
     return int(m[1]),m[2]=="True",m[3]=="True"
+
+def wait_batch_poll():
+    """Only a current invocation's accepted signed poll establishes readiness."""
+    invocation=run("systemctl","show",UNIT,"--property=InvocationID","--value")
+    if not re.fullmatch("[0-9a-f]{32}",invocation) or invocation=="0"*32:
+        raise RuntimeError("Native batch invocation unavailable")
+    end=time.monotonic()+80
+    while time.monotonic()<end:
+        if run("systemctl","show",UNIT,"--property=InvocationID","--value")!=invocation:
+            raise RuntimeError("Native batch restarted before accepted poll")
+        log=run("journalctl","--boot","--no-pager","-o","cat","_SYSTEMD_INVOCATION_ID="+invocation,timeout=10)
+        lines=log.splitlines()
+        if any(line in ("KAMAJI_BATCH Ok(Idle)","KAMAJI_BATCH Ok(Accepted)") for line in lines):
+            print("KAMAJI_BATCH_SIGNED_POLL_ACCEPTED",flush=True)
+            return
+        if any(line.startswith(("KAMAJI_BATCH_HELD:","KAMAJI_BATCH_GRANT_HELD ")) for line in lines):
+            raise RuntimeError("Native batch rejected reviewed grant")
+        time.sleep(3)
+    raise RuntimeError("Native batch signed poll not accepted within readiness window")
 
 def main():
     if os.geteuid()!=0:raise RuntimeError("Use approved guest maintenance")
@@ -98,7 +118,7 @@ def main():
         if time.monotonic()>=end:raise RuntimeError("Native agreement not eligible; dispatch stays off")
         time.sleep(3)
     checked_bundle(raw,int(time.time()))
-    new_grant=GRANTS/"image-reducer-png.json";changed=False
+    new_grant=GRANTS/(GRANT_ID+".json");changed=False
     try:
         GRANTS.mkdir(mode=0o755)
         atomic_new(new_grant,canonical(grant)+b"\n",0o644)
@@ -114,6 +134,7 @@ def main():
         run("systemd-run",f"--unit=microrunner-png-grant-stop-{r['expires_at']}",f"--on-active={remaining}s","--collect","/usr/bin/systemctl","stop",UNIT)
         run("systemctl","start",UNIT)
         run("systemctl","is-active",UNIT)
+        wait_batch_poll()
         print(f"PNG_NATIVE_PILOT_STARTED WORKER={WORKER} AGREEMENT_REV={final} EXPIRES={r['expires_at']}; PORTAL_RESULT_PENDING",flush=True)
     except Exception:
         subprocess.run(["systemctl","stop",UNIT],check=False,timeout=30)

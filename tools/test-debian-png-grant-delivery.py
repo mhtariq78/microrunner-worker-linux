@@ -34,6 +34,26 @@ class Delivery(unittest.TestCase):
         record,_,trust=self.verify(pins,bundle)
         self.assertEqual(record["worker"],a["WORKER"])
         self.assertEqual(trust["operator"],pins["operator"])
+        self.assertEqual(trust["grants"],["image-reducer-png"])
+        self.assertTrue(d["re"].fullmatch(r"[a-z][a-z0-9_-]{0,63}",trust["grants"][0]))
+        self.assertEqual(trust["grants"][0]+".json","image-reducer-png.json")
+
+    def test_current_invocation_must_show_accepted_poll(self):
+        wait=a["wait_batch_poll"]
+        invocation="a"*32
+        def good(*argv,**kwargs):
+            if argv[0]=="systemctl":return invocation
+            self.assertEqual(argv[-1],"_SYSTEMD_INVOCATION_ID="+invocation)
+            return "KAMAJI_BATCH Ok(Idle)"
+        with patch.dict(wait.__globals__,{"run":good}):wait()
+        def held(*argv,**kwargs):
+            return invocation if argv[0]=="systemctl" else "KAMAJI_BATCH_HELD: No signed live batch grants"
+        with patch.dict(wait.__globals__,{"run":held}), self.assertRaisesRegex(RuntimeError,"rejected reviewed grant"):
+            wait()
+        def restarted(*argv,**kwargs):
+            return "b"*32
+        with patch.dict(wait.__globals__,{"run":restarted}), patch.object(wait.__globals__["time"],"monotonic",side_effect=[0,81]), self.assertRaisesRegex(RuntimeError,"not accepted"):
+            wait()
 
     def test_network_delivered_keys_cannot_replace_local_pins(self):
         pins,bundle=self.bundle()

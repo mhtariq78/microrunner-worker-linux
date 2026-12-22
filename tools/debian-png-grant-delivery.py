@@ -23,7 +23,7 @@ BASE=Path("/opt/microrunner/png-consent-review")
 ENROLL=Path("/opt/mr-vps-preview/debian-kamaji-link-canary.py")
 STATE="/var/lib/mr-vps-preview"
 ACTIVATOR="activate-debian-png-admitted-pilot.py"
-ACTIVATOR_PIN="6ce23222c7663a8d51f03e3d9342350ebe4765a8a1bd43239df85a8b992ca9cf"
+ACTIVATOR_PIN="789f9fa337013f0584f976b9c2676306a4c38458b0bf33fde4520a2297ae16cc"
 TRUST=Path("/etc/microrunner/png-delivery-public-trust.json")
 PIN_FIELDS={"schema","worker","operator","qualifier","kamaji"}
 
@@ -216,7 +216,7 @@ def main():
     # the expiring batch unit. It may never execute arbitrary remote commands.
     stage_verified_package(BASE,got.stdout)
     try:
-        subprocess.run(["/usr/bin/python3","-I","-B",str(activate)],timeout=180,check=True)
+        subprocess.run(["/usr/bin/python3","-I","-B",str(activate)],timeout=260,check=True)
     except (OSError,subprocess.SubprocessError):
         print("PNG_ACTIVATION_OUTCOME_UNVERIFIED_RECONCILE; DO_NOT_RETRY",file=sys.stderr)
         return 4
