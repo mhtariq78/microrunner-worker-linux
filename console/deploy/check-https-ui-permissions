@@ -1,0 +1,18 @@
+#!/bin/sh
+# Repair permissions only on the packaged public HTTPS frontend.
+set -eu
+base=/opt/microrunner/https-ui
+for dir in "$base" "$base/dist"; do
+  if [ ! -d "$dir" ] || [ "$(/usr/bin/realpath -e -- "$dir")" != "$dir" ] ||
+     [ "$(/usr/bin/stat -c %u -- "$dir")" != 0 ]; then
+    echo 'MicroRunner HTTPS: public asset directory is missing or unexpectedly owned' >&2
+    exit 1
+  fi
+  mode=$(/usr/bin/stat -c %a -- "$dir")
+  case "$mode" in
+    700) /usr/bin/chmod 0755 -- "$dir"; echo 'MicroRunner HTTPS: repaired public asset directory mode' ;;
+    755) ;;
+    *) echo 'MicroRunner HTTPS: unexpected public asset directory mode; not changed' >&2; exit 1 ;;
+  esac
+done
+test -f "$base/dist/index.html" && test ! -L "$base/dist/index.html"

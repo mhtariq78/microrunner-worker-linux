@@ -1,12 +1,18 @@
 <script setup>
 import {computed,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue';
 import {worker} from './worker-api.js';
-import {browserPreview} from './linux-bridge.js';
+import {debianMemory} from './debian-service-memory.js';
+import {browserPreview,nativeDesktop,closeNativeWindow,localKamajiEnrollment} from './linux-bridge.js';
 import {groupCloudflareProfiles} from './call-routes.js';
 import {loadChannels,saveChannels,removeChannels,legacyChannels,channelHealth} from './channel-settings.js';
 import ChannelEditor from './ChannelEditor.vue';
+import { httpsAdminEnrollment } from './linux-bridge.js';
+import HttpsAdminEnrollment from './HttpsAdminEnrollment.vue';
+import DebianSystemSettings from './DebianSystemSettings.vue';
+import NetworkInterfaceDialog from './NetworkInterfaceDialog.vue';
 import WorkerSettings from './WorkerSettings.vue';
 import EnrollmentLease from './EnrollmentLease.vue';
+import KamajiLocalEnrollment from './KamajiLocalEnrollment.vue';
 import ServiceRuntime from './ServiceRuntime.vue';
 import ServiceLaneDetails from './ServiceLaneDetails.vue';
 import PrivateTestPreferences from './PrivateTestPreferences.vue';
@@ -16,28 +22,45 @@ import SystemIndicators from './SystemIndicators.vue';
 import HeaderAction from './HeaderAction.vue';
 import {version as appVersion} from '../package.json';
 const buildId=__WORKER_BUILD_ID__;
-const tabs=['Overview','Pairing','Services & agreement','Network','Jobs & history','Service Performance','System Indicators','Health & diagnostics','Runtime','Settings','About'];
-const menuLabel={'Overview':'Overview','Pairing':'Connection','Services & agreement':'Agreements','Network':'Network','Jobs & history':'Jobs & history','Service Performance':'Performance','System Indicators':'System','Health & diagnostics':'Diagnostics','Runtime':'Runtime','Settings':'Settings','About':'About'};
+const tabs=['Overview','Pairing','Services & agreement','Network','Tunnels','Jobs & history','Service Performance','System Indicators','Health & diagnostics','Runtime','Settings','About'];
+const menuLabel={'Overview':'Overview','Pairing':'Connection','Services & agreement':'Agreements','Network':'Network','Tunnels':'Tunnels','Jobs & history':'Jobs & history','Service Performance':'Performance','System Indicators':'System','Health & diagnostics':'Diagnostics','Runtime':'Runtime','Settings':'Settings','About':'About'};
 const paneMeta={
  Overview:['Overview','Your worker, at a glance.'],
  Pairing:['Connect to Kamaji','Link this device and manage its enrollment lease.'],
  'Services & agreement':['Service hosting agreements','Choose what to offer; Kamaji checks eligibility.'],
- Network:['Network','Manage tunnel profiles and their service channels.'],
+ Network:['Network','View the Worker’s local addresses and interfaces.'],
+ Tunnels:['Tunnels','Manage tunnel profiles and their service channels.'],
  'Jobs & history':['Jobs & history','Run checks and review activity on this device.'],
  'Service Performance':['Service performance','Review run counts and timing by service.'],
  'System Indicators':['System indicators','Device and connection trends from this session (up to 15 minutes).'],
  'Health & diagnostics':['Health & diagnostics','Review network, resource and Worker measurements.'],
  Runtime:['Service runtime','Preferences require verified readiness and do not authorize execution.'],
- Settings:['Worker settings','Contact details save automatically on this device.'],
+ Settings:['Settings','Manage this Worker’s profile and Debian system options.'],
  About:['About','Product and installed build information.'],
 };
 const runtimePanel=ref(null);
-const navGroups=[{label:'WORKSPACE',items:tabs.slice(0,5)},{label:'OBSERVABILITY',items:tabs.slice(5,8)},{label:'PREFERENCES',items:tabs.slice(8)}];
+const settingsTabs=[{id:'profile',label:'Worker Profile'},{id:'system',label:'System Settings'}];
+const settingsPanel=ref('profile');
+function settingsTabKey(event,id){
+ let pick;
+ switch(event.key){
+  case 'ArrowLeft':case 'ArrowRight':pick=id==='profile'?'system':'profile';break;
+  case 'Home':pick='profile';break;
+  case 'End':pick='system';break;
+  default:return;
+ }
+ event.preventDefault();
+ settingsPanel.value=pick;
+ document.getElementById('settings-tab-'+pick)?.focus();
+}
+
+const navGroups=[{label:'WORKSPACE',items:tabs.slice(0,6)},{label:'OBSERVABILITY',items:tabs.slice(6,9)},{label:'PREFERENCES',items:tabs.slice(9)}];
 const navIcons=[
 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
 'M8 7h9l-3-3 M16 17H7l3 3 M17 7l-3 3 M7 17l3-3',
 'M9 4H5v17h14V4h-4 M9 3h6v4H9z M8 13l3 3 5-6',
 'M12 3v6 M5 21v-6h14v6 M5 18h14 M9 9h6v6H9z',
+'M4 8h13l-3-3 M20 16H7l3 3',
 'M5 4h14v17H5z M8 8h8 M8 12h8 M8 16h5',
 'M4 20h17 M7 16V9 M12 16V4 M17 16v-5',
 'M3 12h4l3-7 4 14 3-7h4',
@@ -50,7 +73,12 @@ const lastUpdated=ref(null), refreshing=ref(false);
 const updatedLabel=computed(()=>lastUpdated.value?lastUpdated.value.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}):'Awaiting first update');
 const selectedCount=computed(()=>serviceRows.value.filter(row=>row.enabled).length);
 const agreedCount=computed(()=>serviceRows.value.filter(row=>row.agreed).length);
-const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open the desktop app to load live worker information.',tab:'Health & diagnostics',action:'Open diagnostics'}:!linked.value?{title:'Connect this worker',detail:'Link your device to Kamaji to review available services.',tab:'Pairing',action:'Set up connection'}:!agreedCount.value?{title:'Review your hosting agreement',detail:'Choose the services you want to offer and save your selections.',tab:'Services & agreement',action:'Review agreements'}:{title:'Review network readiness',detail:'Check connection and route evidence before accepting customer traffic.',tab:'Network',action:'Review network'});
+const previewCheckin=computed(()=>({
+ checking:{label:'Checking in',detail:'Kamaji accepted the latest check-in. Job dispatch is off.'},
+ stale:{label:'Check-in stale',detail:'No verified check-in within 40 seconds. Job dispatch is off.'},
+ unconfirmed:{label:'Check-in unconfirmed',detail:'Kamaji did not confirm the latest check-in. Job dispatch is off.'},
+})[snap.value?.kamaji_checkin?.state] ?? null);
+const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open the desktop app to load live worker information.',tab:'Health & diagnostics',action:'Open diagnostics'}:previewCheckin.value?{title:'Job dispatch is off',detail:previewCheckin.value.detail,tab:'Health & diagnostics',action:'Open diagnostics'}:!linked.value?{title:'Connect this worker',detail:'Link your device to Kamaji to review available services.',tab:'Pairing',action:'Set up connection'}:!agreedCount.value?{title:'Review your hosting agreement',detail:'Choose the services you want to offer and save your selections.',tab:'Services & agreement',action:'Review agreements'}:{title:'Review network readiness',detail:'Check connection and route evidence before accepting customer traffic.',tab:'Tunnels',action:'Review tunnels'});
 
 const networkView=ref('Saved profiles');
 const tab=ref(tabs[0]), snap=shallowRef(null), error=ref(''), busy=ref(false);
@@ -80,12 +108,14 @@ const cap=(key)=>snap.value?.capabilities?.[key]===true;
 const allow=(key)=>!busy.value && cap(key);
 const value=(v,fallback='Not measured')=>v ?? fallback;
 const checkinLabel=computed(()=>{
+ const verified=snap.value?.kamaji_checkin?.last_verified_epoch;
+ if(Number.isSafeInteger(verified)&&verified>0)return new Date(verified*1000).toLocaleString();
  const stamp=snap.value?.health?.last_heartbeat;
  if(!stamp)return 'Not verified yet';
  const parsed=new Date(stamp);
  return Number.isNaN(parsed.getTime())?stamp:parsed.toLocaleString();
 });
-const connectionStatus=computed(()=>linked.value?'Linked to Kamaji':value(snap.value?.pairing?.status,'Not linked'));
+const connectionStatus=computed(()=>previewCheckin.value?.label ?? (linked.value?'Linked to Kamaji':value(snap.value?.pairing?.status,'Not linked')));
 const jobRows=computed(()=>{
  const lines=(snap.value?.jobs?.history??'').split(/\r?\n/), query=filter.value.trim().toLowerCase();
  const rows=[];
@@ -98,7 +128,7 @@ const jobRows=computed(()=>{
  }
  return rows;
 });
-const serviceRows=computed(()=>snap.value?.services?.rows ?? []);
+const serviceRows=computed(()=>services.value?.rows ?? []);
 const eligibilityFilter=ref('all'), agreementFilter=ref('all'), serviceSearch=ref('');
 const filteredServices=computed(()=>{
  const terms=serviceSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -114,7 +144,8 @@ const filteredServices=computed(()=>{
  });
 });
 
-const services= computed(()=>snap.value?.services);
+const nativeAgreement=shallowRef(null);
+const services= computed(()=>nativeDesktop && nativeAgreement.value ? nativeAgreement.value : snap.value?.services);
 const servicePaths=shallowRef({});
 const attributePicker=ref(null),attributePickerErrors=ref({});
 async function readServicePaths(){
@@ -153,8 +184,24 @@ watch([tab,()=>snap.value?.pairing?.worker_id],()=>{
 });
 const linked=computed(()=>snap.value?.pairing?.linked===true);
 const leaseNotice=ref(false), leaseStatus=shallowRef(null);
-const workerId=computed(()=>snap.value?.pairing?.worker_id??null);
-const leaseExpiry=computed(()=>leaseStatus.value?.expires_at>0?new Date(leaseStatus.value.expires_at*1000).toLocaleString():workerId.value?'Not verified':'Not linked');
+const knownLocalId=ref(null);
+const workerId=computed(()=>snap.value?.pairing?.worker_id??knownLocalId.value);
+let identityBusy=false;
+async function readLocalIdentity(){
+ if(!nativeDesktop||identityBusy)return;
+ identityBusy=true;
+ try{
+  const result=await localKamajiEnrollment({action:'status'});
+  if(/^[a-f0-9]{32}$/.test(result?.worker_id??''))knownLocalId.value=result.worker_id;
+ }catch{/* No identity claim without a verified local reply. */}
+ finally{identityBusy=false;}
+}
+async function enrollmentConfirmed(){
+ await readLocalIdentity();
+ void run(worker.snapshot,true);
+ void checkLeaseNotice();
+}
+const leaseExpiry=computed(()=>leaseStatus.value?.expires_at>0?new Date(leaseStatus.value.expires_at*1000).toLocaleString():'Not available');
 let leaseTimer, previousLease=null, dismissedLease='';
 function readLeaseNotice(view){
  if(!view||!Number.isSafeInteger(view.revision)||!Number.isSafeInteger(view.expires_at)||!Number.isSafeInteger(view.server_time))return;
@@ -179,13 +226,37 @@ watch([workerId,linked],([id],[old])=>{
  if(id!==old){clearTimeout(leaseTimer);previousLease=null;leaseStatus.value=null;leaseNotice.value=false;dismissedLease='';}
  if(id)void checkLeaseNotice();
 });
-const canRefreshServices=computed(()=>allow('services')&&linked.value&&!services.value?.busy&&!services.value?.dirty);
+const agreementsConnected=computed(()=>nativeDesktop ? snap.value?.kamaji_checkin?.state==='checking' : linked.value);
+const canRefreshServices=computed(()=>agreementsConnected.value&&!services.value?.busy&&!services.value?.dirty&&(nativeDesktop||allow('services')));
+let agreementRead=0;
+watch([workerId,agreementsConnected],()=>{agreementRead++;nativeAgreement.value=null;},{flush:'sync'});
+async function refreshAgreements(){
+ if(!nativeDesktop){return run(worker.refreshServices);}
+ if(!canRefreshServices.value)return;
+ const ticket=++agreementRead;
+ const prior=nativeAgreement.value;
+ nativeAgreement.value={rows:prior?.rows??[],known:false,busy:true,status:'Fetching hosting agreements from Kamaji…'};
+ try {
+  const result=await localKamajiEnrollment({action:'agreements'});
+  if(ticket!==agreementRead)return;
+  const view=result?.agreements;
+  if(result?.state!=='agreements_view'||!workerId.value||result.worker_id!==workerId.value||
+      !Number.isSafeInteger(view?.revision)||!Array.isArray(view.rows))throw new Error('Agreements could not be verified.');
+  if(prior?.revision!=null&&view.revision<prior.revision)throw new Error('Older agreement.');
+  nativeAgreement.value={revision:view.revision,busy:false,known:true,status:'Hosting agreements verified by Kamaji.',rows:view.rows.map(row=>({
+   ...row,enabled:row.agreed,adjustable:false,state:row.agreed?'Opted in':'Not opted in',
+  }))};
+ } catch {
+  if(ticket===agreementRead)nativeAgreement.value={revision:prior?.revision,busy:false,known:false,rows:[],
+   status:'Kamaji agreements could not be verified. Refresh to try again.'};
+ }
+}
 let openAgreementRefresh=false;
-watch([tab,linked,busy],()=>{
- if(!['Services & agreement','Service Performance'].includes(tab.value)||!linked.value){openAgreementRefresh=false;return;}
+watch([tab,agreementsConnected,busy,workerId],()=>{
+ if(!['Services & agreement','Service Performance'].includes(tab.value)||!agreementsConnected.value||(nativeDesktop&&!workerId.value)){openAgreementRefresh=false;return;}
  if(openAgreementRefresh||!canRefreshServices.value)return;
  openAgreementRefresh=true;
- void run(worker.refreshServices);
+ void refreshAgreements();
 });
 const listedProfiles=computed(()=>(snap.value?.network?.profiles ?? []).filter(p=>p.provider===provider.value));
 const cfProfiles=computed(()=>groupCloudflareProfiles((snap.value?.network?.profiles ?? []).filter(p=>p.provider==='cloudflare'),cfRuntime.value?.profile_id));
@@ -301,6 +372,38 @@ watch(tab,async next=>{
  if(next!=='Pairing'||operatorProfile.value.worker_name||email.value)return;
  try{const p=(await worker.settings({action:'snapshot'})).doc.profile;if(tab.value==='Pairing'&&!operatorProfile.value.worker_name&&!email.value){operatorProfile.value=p;email.value=p.email}}catch{}
 });
+const internetMarker=computed(()=>{
+ const s=snap.value;
+ const sample=s?.system_indicators;
+ const age=sample?.sample_age_seconds;
+ if(typeof age==='number'&&Number.isFinite(age)&&age>=0&&age<=15){
+  const state=sample?.latest?.internet;
+  if(state==='connected')return {verified:true,label:'Connected',detail:'Fresh Worker connectivity sample'};
+  if(state==='limited'||state==='disconnected')return {verified:false,label:state==='limited'?'Limited':'Disconnected',detail:'Fresh Worker connectivity sample'};
+ }
+ if(s?.kamaji_checkin?.state==='checking')return {verified:true,label:'Connected',detail:'Verified by the latest Worker check-in to Kamaji'};
+ return {verified:false,label:'Not verified',detail:'No fresh external connectivity check from the Worker'};
+});
+const networkSnapshot=ref(null);
+const networkSettingsDialog=ref(null);
+const networkLoading=ref(false);
+let networkReadGeneration=0;
+async function refreshLocalNetwork(){
+ const generation=++networkReadGeneration;
+ networkLoading.value=true;
+ try {
+  const sys=(await worker.systemSettings())?.system;
+  if(generation!==networkReadGeneration)return;
+  const ips=Array.isArray(sys?.lan_ipv4)?sys.lan_ipv4.filter(ip=>typeof ip==='string'&&/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip)).slice(0,16):[];
+  const interfaces=Array.isArray(sys?.interfaces)?sys.interfaces.filter(row=>typeof row?.name==='string'&&row.name!=='lo').slice(0,32):[];
+  networkSnapshot.value={ips,interfaces};
+ } catch {
+  if(generation===networkReadGeneration)networkSnapshot.value=null;
+ } finally {
+  if(generation===networkReadGeneration)networkLoading.value=false;
+ }
+}
+watch(tab,next=>{networkReadGeneration++;networkLoading.value=false;networkSnapshot.value=null;if(next==='Network'&&!browserPreview)void refreshLocalNetwork();});
 function sendPair(){ if(!allow('pairing'))return; const v=code.value.trim(); code.value=''; return run(()=>worker.verifyPairingCode(v)); }
 function resetProfile(){profileId.value=null;description.value='';endpoint.value='';providerEntry.value='';removeCandidate.value=null;}
 function changeProvider(){resetProfile();channelProfileId.value=null;networkView.value='Saved profiles';profileOutcome.value='';clearLifecycle();}
@@ -324,62 +427,84 @@ async function removeProfile(){
  if(await run(()=>worker.removeTunnelProfile(provider.value,id))){try{removeChannels(window.localStorage,channelKey(provider.value,id));}catch{} channelVersion.value++;resetProfile();profileOutcome.value='Profile removed on this device.';}
 }
 function switchNetwork(name){networkView.value=name;closeLifecycle();removeCandidate.value=null;if(name==='Edit profile')resetProfile();}
+const closeDialog=ref(null);
+function openCloseDialog(){if(nativeDesktop&&!closeDialog.value?.open)closeDialog.value?.showModal();}
+async function confirmClose(){
+ closeDialog.value?.close();
+ try{await closeNativeWindow();}catch(e){error.value=String(e?.message??e);}
+}
 function switchTab(name){tab.value=name;code.value='';providerEntry.value='';removeCandidate.value=null;closeLifecycle();}
-let timer;onMounted(()=>{run(worker.snapshot);timer=setInterval(()=>{run(worker.snapshot,true);void readAgreementRuntime()},5000);});
+let timer;onMounted(()=>{run(worker.snapshot);void readLocalIdentity();timer=setInterval(()=>{run(worker.snapshot,true);void readAgreementRuntime()},5000);});
 onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
 </script>
 <template>
 <a class="skip-link" href="#worker-content">Skip to worker content</a>
 <div class="worker-shell">
 <aside class="worker-sidebar">
- <div class="brand-lockup"><img :src="brand" class="brand-logo" alt="" width="36" height="36"><span class="brand">MicroRunner-Linux<small>WORKER CONSOLE <b>V3</b></small></span></div>
+ <div class="brand-lockup"><img :src="brand" class="brand-logo" alt="" width="36" height="36"><span class="brand">MicroRunner-Linux<small :title="`Build ${appVersion}`">WORKER CONSOLE</small></span></div>
  <nav class="worker-nav" aria-label="Worker sections">
   <div v-for="group in navGroups" :key="group.label" class="nav-group">
    <p class="nav-group-label">{{group.label}}</p>
    <button v-for="entry in group.items" :key="entry" type="button" :aria-label="menuLabel[entry]??entry" :aria-current="entry===tab?'page':undefined" aria-controls="worker-content" @click="switchTab(entry)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navIcons[tabs.indexOf(entry)]" /></svg><span>{{menuLabel[entry]??entry}}</span><span v-if="entry==='Services & agreement'&&services?.dirty" class="nav-dot" aria-label="Unsaved changes"></span></button>
   </div>
  </nav>
- <div class="sidebar-footer"><span class="connection-dot" :class="{connected:linked}"></span><div><strong>{{linked?'Kamaji connected':'Not connected'}}</strong><small>Local worker workspace</small></div></div>
+ <div class="sidebar-footer"><span class="connection-dot" :class="{connected:linked||snap?.kamaji_checkin?.state==='checking'}"></span><div><strong>{{previewCheckin?.label ?? (linked?'Kamaji connected':'Not connected')}}</strong><small>Local worker workspace</small></div></div>
 </aside>
 <div class="workspace">
- <header class="workspace-header">
+ <header class="workspace-header" :class="{'has-native-close':nativeDesktop}">
   <div class="pane-title"><h1 id="worker-section-title">{{paneMeta[tab][0]}}</h1><p>{{paneMeta[tab][1]}}</p></div>
   <div class="pane-header-tools">
    <HeaderAction v-if="tab==='Overview'" label="Refresh worker" :disabled="busy" @click="run(worker.refresh)"/>
-   <HeaderAction v-if="tab==='Pairing'&&linked" label="Check connection" :disabled="busy||snap?.pairing?.busy" @click="run(worker.refresh)"/>
-  <div v-if="tab==='Services & agreement'" class="agreement-actions" role="group" aria-label="Agreement actions">
-   <button class="secondary" type="button" aria-label="Refresh services" title="Refresh services" :disabled="!canRefreshServices" @click="run(worker.refreshServices)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6 M20 4v7h-7"/></svg></button>
-   <button type="button" aria-label="Save agreement" title="Save agreement" :disabled="!allow('services')||!linked||!services?.dirty||services?.busy||!!attributePicker" @click="run(worker.saveServiceAgreement)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h12l3 3v13H4V4h1 M8 4v6h8V4 M8 20v-6h8v6"/></svg></button>
-   <button class="secondary" type="button" aria-label="Discard edits" title="Discard edits" :disabled="!allow('services')||!services?.dirty||services?.busy" @click="run(worker.discardServiceEdits)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 4 10l5 5 M4 10h11a5 5 0 0 1 0 10h-2"/></svg></button>
+   <HeaderAction v-if="tab==='Pairing'&&linked&&!nativeDesktop" label="Check connection" :disabled="busy||snap?.pairing?.busy" @click="run(worker.refresh)"/>
+  <div v-if="tab==='Services & agreement'&&(nativeDesktop||cap('services'))" class="agreement-actions" role="group" aria-label="Agreement actions">
+   <button class="secondary" type="button" aria-label="Refresh services" title="Refresh services" :disabled="!canRefreshServices" @click="refreshAgreements"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6 M20 4v7h-7"/></svg></button>
+   <button v-if="!nativeDesktop" type="button" aria-label="Save agreement" title="Save agreement" :disabled="!allow('services')||!linked||!services?.dirty||services?.busy||!!attributePicker" @click="run(worker.saveServiceAgreement)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h12l3 3v13H4V4h1 M8 4v6h8V4 M8 20v-6h8v6"/></svg></button>
+   <button v-if="!nativeDesktop" class="secondary" type="button" aria-label="Discard edits" title="Discard edits" :disabled="!allow('services')||!services?.dirty||services?.busy" @click="run(worker.discardServiceEdits)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 4 10l5 5 M4 10h11a5 5 0 0 1 0 10h-2"/></svg></button>
   </div>
-   <HeaderAction v-if="tab==='Jobs & history'" label="Refresh job history" :disabled="busy" @click="run(worker.refreshJobHistory)"/>
-   <label v-if="tab==='Jobs & history'" class="job-filter"><span class="sr-only">Filter jobs</span><input v-model="filter" type="search" placeholder="Filter jobs"></label>
+   <HeaderAction v-if="tab==='Jobs & history'&&(cap('jobs')||jobRows.length)" label="Refresh job history" :disabled="busy" @click="run(worker.refreshJobHistory)"/>
+   <label v-if="tab==='Jobs & history'&&(cap('jobs')||jobRows.length||filter)" class="job-filter"><span class="sr-only">Filter jobs</span><input v-model="filter" type="search" placeholder="Filter jobs"></label>
    <HeaderAction v-if="tab==='Health & diagnostics'" label="Refresh health" :disabled="busy" @click="run(worker.refresh)"/>
    <HeaderAction v-if="tab==='Runtime'" label="Refresh runtime status" :disabled="!runtimePanel||runtimePanel.busy" @click="runtimePanel.refresh()"/>
-   <template v-if="tab==='Network'">
+   <template v-if="tab==='Tunnels'">
     <label class="provider-setting"><span class="sr-only">Tunnel provider</span><select v-model="provider" @change="changeProvider"><option value="tailscale_funnel">Tailscale Funnel</option><option value="cloudflare">Cloudflare Tunnel</option></select></label>
     <HeaderAction v-if="networkView==='Connection'" label="Check registration" :disabled="!allow('tunnel_status')" @click="run(worker.refreshTunnel)"/>
    </template>
    <div class="sync-state" role="status"><span class="connection-dot" :class="{connected:!!snap}"></span>{{busy?'Working…':refreshing?'Syncing…':snap?'Updated '+updatedLabel:'Waiting for worker'}}</div>
   </div>
+  <button v-if="nativeDesktop" class="secondary pane-icon-action workspace-close" type="button" aria-label="Close" title="Return to Debian text console" @click="openCloseDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
  </header>
+ <dialog v-if="nativeDesktop" ref="closeDialog" class="worker-close-dialog" aria-labelledby="worker-close-title" aria-describedby="worker-close-description">
+  <form method="dialog" @submit.prevent="confirmClose">
+   <h2 id="worker-close-title">Close the Worker UI?</h2>
+   <p id="worker-close-description">This closes the window and returns you to the Debian text console. It does not stop the Worker.</p>
+   <p>To reopen it, run:</p>
+   <code class="reopen-command">mr-worker shell</code>
+   <div class="actions">
+    <button type="button" class="secondary" autofocus @click="closeDialog?.close()">Cancel</button>
+    <button type="submit">Close UI</button>
+   </div>
+  </form>
+ </dialog>
 <p v-if="browserPreview" class="note" role="status">Local UI preview · recorded diagnostics · no Kamaji connection</p>
 <main :class="{'job-history-workspace':tab==='Jobs & history'}" id="worker-content" tabindex="-1" aria-labelledby="worker-section-title" :aria-busy="busy">
 
 <section v-if="tab==='Overview'" class="overview-panel">
  <div class="metric-grid">
-  <article class="metric-card"><span class="metric-label">KAMAJI CONNECTION</span><strong :class="{ 'positive-text':linked }">{{snap?(linked?'Connected':'Not linked'):'Awaiting data'}}</strong><p>{{value(snap?.pairing?.status,'Waiting for the desktop worker')}}</p></article>
+  <article class="metric-card"><span class="metric-label">KAMAJI CONNECTION</span><strong :class="{ 'positive-text':linked || snap?.kamaji_checkin?.state==='checking' }">{{snap?connectionStatus:'Awaiting data'}}</strong><p>{{previewCheckin?.detail ?? value(snap?.pairing?.status,'Waiting for the desktop worker')}}</p></article>
   <article class="metric-card"><span class="metric-label">HOSTING AGREEMENTS</span><strong>{{snap?agreedCount:'\u2014'}} <small>confirmed</small></strong><p>{{selectedCount}} selected locally &middot; {{serviceRows.length}} available</p></article>
   <article class="metric-card"><span class="metric-label">TUNNEL CONNECTIONS</span><strong>{{snap?activeConnections:'\u2014'}} <small>active</small></strong><p>Connection state; public routes require verification.</p></article>
  </div>
  <article class="next-step"><div class="next-step-icon" aria-hidden="true">&#8599;</div><div><p class="eyebrow">NEXT STEP</p><h3>{{nextStep.title}}</h3><p>{{nextStep.detail}}</p></div><button type="button" @click="switchTab(nextStep.tab)">{{nextStep.action}} <span aria-hidden="true">&#8594;</span></button></article>
- <div class="overview-grid"><article class="surface"><div class="surface-heading"><h3>Worker identity</h3><span class="pill">Local device</span></div><div class="row"><strong>Worker ID</strong><code>{{value(snap?.pairing?.worker_id,'Not linked')}}</code></div><div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div><div class="row"><strong>Lease expiry</strong><span>{{leaseExpiry}}</span></div><div class="actions"><button class="secondary" type="button" @click="switchTab('Pairing')">Manage connection &#8594;</button></div></article>
- <article class="surface"><div class="surface-heading"><h3>Route evidence</h3><span class="pill">Reported status</span></div><p class="route-evidence">{{value(snap?.network?.status,'No verified route information yet.')}}</p><p class="note">An active connector alone does not confirm customer reachability.</p><p v-if="snap?.network?.tailscale?.error_phase" class="note" role="status">{{snap.network.tailscale.status}}</p><div class="actions"><button class="secondary" type="button" @click="switchTab('Network')">Inspect network &#8594;</button></div></article></div>
+ <div class="overview-grid"><article class="surface"><div class="surface-heading"><h3>Worker identity</h3><span class="pill">Local device</span></div><div class="row"><strong>Worker ID</strong><code>{{workerId ?? (snap?.kamaji_checkin?.state==='checking'?'Not available':'Not linked')}}</code></div><div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div><div class="row"><strong>Lease expiry</strong><span>{{leaseExpiry}}</span></div><div class="actions"><button class="secondary" type="button" @click="switchTab('Pairing')">Manage connection &#8594;</button></div></article>
+ <article class="surface"><div class="surface-heading"><h3>Route evidence</h3><span class="pill">Reported status</span></div><p class="route-evidence">{{value(snap?.network?.status,'No verified route information yet.')}}</p><p class="note">An active connector alone does not confirm customer reachability.</p><p v-if="snap?.network?.tailscale?.error_phase" class="note" role="status">{{snap.network.tailscale.status}}</p><div class="actions"><button class="secondary" type="button" @click="switchTab('Tunnels')">Inspect tunnels &#8594;</button></div></article></div>
 </section>
 <section v-if="tab==='Pairing'" class="content-sized">
- <div class="row"><strong>Connection</strong><span role="status">{{connectionStatus}}</span></div>
- <div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div>
- <EnrollmentLease v-if="linked || leaseStatus" :key="workerId" @checked="readLeaseNotice"/>
+ <KamajiLocalEnrollment v-if="nativeDesktop" :checking="snap?.kamaji_checkin?.state==='checking'" :last-check-in="checkinLabel" @connected="enrollmentConfirmed" @lease-checked="readLeaseNotice" />
+ <template v-else>
+  <div class="row"><strong>Connection</strong><span role="status">{{connectionStatus}}</span></div>
+  <div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div>
+ </template>
+ <EnrollmentLease v-if="!nativeDesktop && (linked || leaseStatus)" :key="workerId" @checked="readLeaseNotice"/>
  <p v-if="!linked && snap?.pairing?.pending" class="note">Kamaji is waiting for Admin approval. Leave the app open to check automatically.</p>
  <template v-else-if="!linked && cap('pairing')">
   <p class="lead">Enter the device admin’s details. We’ll send a verification code to their email before Kamaji reviews the request.</p>
@@ -424,13 +549,13 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
     <thead><tr><th scope="col">Service</th><th scope="col">Hosting</th></tr></thead>
     <tbody>
      <tr v-for="row in filteredServices" :key="row.id" :class="{'service-attributes-invalid':row.attribute_errors?.length||attributePickerErrors[row.id]}">
-      <td><strong>{{row.label ?? row.id}}</strong><small class="item-sub">{{row.eligible ? 'Eligible' : 'Non-Eligible'}} · {{row.state}}<template v-if="row.agreed"> · Saved with Kamaji</template></small><small class="item-sub">{{value(row.reason,'No qualification evidence provided')}}</small><ServiceLaneDetails v-if="!row.eligible" :row="row" :runtime="agreementRuntime" :loading="agreementRuntimeLoading"/>
+      <td><strong>{{row.label ?? row.id}}</strong><small class="item-sub">{{row.eligible ? 'Eligible' : 'Non-Eligible'}} · {{row.state}}<template v-if="row.agreed"> · Saved with Kamaji</template></small><small class="item-sub">{{value(row.reason,'No qualification evidence provided')}}</small><small class="item-sub">Minimum RAM (Debian Podman): {{debianMemory(row).minimum==null?"Not verified":debianMemory(row).minimum+" MiB"}}<template v-if="debianMemory(row).peak!=null"> · Last measured peak: {{debianMemory(row).peak}} MiB</template></small><ServiceLaneDetails v-if="!row.eligible" :row="row" :runtime="agreementRuntime" :loading="agreementRuntimeLoading"/>
        <details v-if="row.required_attributes?.includes('storage_folder')" class="service-attributes" :open="row.attribute_errors?.length||undefined">
         <summary>Service attributes · storage folder</summary>
         <small class="item-sub">{{servicePaths[row.id]||'No folder applied'}}</small>
         <button type="button" class="secondary" :disabled="!!attributePicker||busy||services?.busy" @click="chooseServicePath(row.id)">Choose and apply folder</button>
        </details>
-       <button v-if="row.id==='web-hosting-service-static'" type="button" class="secondary" :disabled="busy||services?.busy||!linked" @click="run(()=>worker.retestStaticService())">Retest service</button>
+       <button v-if="!nativeDesktop && row.id==='web-hosting-service-static'" type="button" class="secondary" :disabled="busy||services?.busy||!linked" @click="run(()=>worker.retestStaticService())">Retest service</button>
        <p v-if="attributePickerErrors[row.id]" class="service-attribute-issue" role="alert">{{attributePickerErrors[row.id]}}</p>
        <p v-for="issue in row.attribute_errors??[]" :key="issue" class="service-attribute-issue" role="alert">{{issue}}</p>
       </td>
@@ -443,14 +568,34 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
   <p v-if="serviceRows.length" class="note agreement-count" role="status">{{filteredServices.length}} of {{serviceRows.length}} services</p>
  </div>
  <p v-if="services?.dirty" class="note">Review these changes before saving. Unchecked services marked “Saved with Kamaji” stay agreed until you save.</p>
- <p v-if="!linked" class="note">A current Kamaji connection is required. {{snap?.pairing?.status}} <button type="button" class="secondary" @click="switchTab('Pairing')">Open Connection</button></p>
+ <p v-if="!agreementsConnected" class="note">A current Kamaji connection is required. {{snap?.pairing?.status}} <button type="button" class="secondary" @click="switchTab('Pairing')">Open Connection</button></p>
  <p class="note" role="status">{{services?.status}}</p>
- <p v-if="linked&&!services?.busy&&services?.known&&!serviceRows.length">Kamaji did not list any services for this worker.</p>
+ <p v-if="agreementsConnected&&!services?.busy&&services?.known&&!serviceRows.length">Kamaji did not list any services for this worker.</p>
  <PrivateTestPreferences/>
 </section>
 <section v-if="tab==='Service Performance'" class="performance-pane"><ServicePerformance :runs="snap?.runs ?? null" :catalog="serviceRows" /></section>
 <section v-if="tab==='System Indicators'" class="system-pane"><SystemIndicators :snapshot="snap" /></section>
 <section v-if="tab==='Network'" class="network-panel">
+ <article class="surface">
+  <div class="surface-heading"><h3>Local network</h3><button v-if="!browserPreview" type="button" class="secondary" :disabled="networkLoading" @click="refreshLocalNetwork">Refresh</button></div>
+  <div v-if="networkSnapshot?.interfaces.length" class="lan-interfaces" role="list" aria-label="LAN interfaces">
+   <div v-for="item in networkSnapshot.interfaces" :key="item.name" class="row lan-interface" role="listitem">
+    <div class="lan-interface-name"><button type="button" class="secondary pane-icon-action" :aria-label="'Settings for '+item.name" :title="'Settings for '+item.name" @click="networkSettingsDialog?.open(item)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9.1 4.8.6-2h4.6l.6 2 1.8 1 2.1-.4 2.3 4-1.4 1.6v2.1l1.4 1.6-2.3 4-2.1-.4-1.8 1-.6 2H9.7l-.6-2-1.8-1-2.1.4-2.3-4 1.4-1.6V11L2.9 9.4l2.3-4 2.1.4z"/></svg></button>
+     <strong>{{item.name}}</strong><span v-if="item.wireless===true" class="note">Wi-Fi</span><span class="pill">{{item.link}}</span>
+    </div>
+    <code v-if="Array.isArray(item.ipv4) && item.ipv4.length" class="lan-address">{{item.ipv4.join(', ')}}</code>
+    <span v-else class="note lan-address">No LAN IPv4 assigned</span>
+   </div>
+  </div>
+  <p v-else class="note">{{networkLoading ? 'Checking LAN interfaces…' : networkSnapshot ? 'No LAN interfaces reported.' : 'Network details unavailable.'}}</p>
+  <div class="row" :title="internetMarker.detail"><strong>Internet</strong><span class="internet-marker" role="status"><span class="internet-dot" :class="{'internet-dot-online':internetMarker.verified}" aria-hidden="true"></span>{{internetMarker.label}}</span></div>
+  <div class="row"><strong>Public IPv4</strong><span>Not verified by Kamaji</span></div>
+  <p class="note">Network settings are preview-only. This build does not change the Worker’s network.</p>
+  <NetworkInterfaceDialog ref="networkSettingsDialog"/>
+  <HttpsAdminEnrollment v-if="nativeDesktop" :enrollment="httpsAdminEnrollment" />
+ </article>
+</section>
+<section v-if="tab==='Tunnels'" class="network-panel">
  <div class="network-tools">
   <div class="network-switcher" role="group" aria-label="Tunnel views">
    <button v-for="view in ['Connection','Saved profiles']" :key="view" type="button" class="secondary" :aria-pressed="networkView===view" @click="switchNetwork(view)">{{view}}</button>
@@ -542,7 +687,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
  </Teleport>
 </section>
 <section v-if="tab==='Jobs & history'" class="jobs-panel">
- <div class="job-toolbar" role="group" aria-label="Job controls">
+ <div v-if="cap('jobs')" class="job-toolbar" role="group" aria-label="Job controls">
   <button type="button" :disabled="!allow('jobs')||snap?.jobs?.busy" @click="run(()=>worker.startJob('local_self_test'))">Local self-test</button>
   <button type="button" :disabled="!allow('jobs')||!snap?.pairing?.linked||snap?.jobs?.busy" @click="run(()=>worker.startJob('kamaji_pilot'))">Start Kamaji pilot</button>
   <button type="button" class="secondary" :disabled="!allow('jobs')||!snap?.jobs?.stoppable" @click="run(worker.pauseJobs)">Pause new jobs</button>
@@ -556,7 +701,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
    <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Job / site ID</th></tr></thead>
    <tbody>
     <tr v-for="(entry,index) in jobRows" :key="index" class="job-log-row"><td><time v-if="entry.time" :datetime="entry.time">{{entry.time.replace('T',' ').slice(0,-1)}}</time><template v-else>â€”</template></td><td>{{entry.service||'â€”'}}</td><td>{{entry.status}}</td><td>{{entry.id||'â€”'}}</td></tr>
-    <tr v-if="!jobRows.length"><td colspan="4">No reported jobs match this filter.</td></tr>
+    <tr v-if="!jobRows.length"><td colspan="4">{{cap('jobs')||filter?'No reported jobs match this filter.':'Live job history is not available in this build.'}}</td></tr>
    </tbody>
   </table>
  </div>
@@ -583,8 +728,17 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
  </div>
 </section>
 <section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" @preferences-updated="run(worker.snapshot,true)"/></section>
-<section v-if="tab==='Settings'">
- <WorkerSettings :snapshot="()=>worker.settings({action:'snapshot'})" :execute="worker.settings" :channel-export="settingsTunnels" @opened="applySettingsChannels"/>
+<section v-if="tab==='Settings'" class="settings-pane">
+ <div class="actions" role="tablist" aria-label="Settings sections">
+  <button v-for="item in settingsTabs" :key="item.id" :id="'settings-tab-'+item.id" type="button" class="secondary" role="tab" :aria-selected="settingsPanel===item.id" :aria-controls="'settings-panel-'+item.id" :tabindex="settingsPanel===item.id?0:-1" @click="settingsPanel=item.id" @keydown="settingsTabKey($event,item.id)">{{item.label}}</button>
+ </div>
+ <div v-show="settingsPanel==='profile'" id="settings-panel-profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0">
+  <WorkerSettings :snapshot="()=>worker.settings({action:'snapshot'})" :execute="worker.settings" :channel-export="settingsTunnels" @opened="applySettingsChannels"/>
+ </div>
+ <div v-show="settingsPanel==='system'" id="settings-panel-system" role="tabpanel" aria-labelledby="settings-tab-system" tabindex="0">
+  <DebianSystemSettings v-if="!browserPreview && settingsPanel==='system'" :snapshot="worker.systemSettings" :show-podman-setup="nativeDesktop"/>
+  <p v-if="browserPreview" class="note">Open the Worker to view Debian system settings.</p>
+ </div>
 </section>
 <section v-if="tab==='About'" class="content-sized">
  <div class="row"><strong>Product</strong><span>MicroRunner-Linux</span></div>
@@ -595,3 +749,29 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
  <div v-if="error" class="error-banner" role="alert"><div><strong>Action needs attention</strong><p>{{error}}</p></div><button type="button" class="secondary" @click="switchTab('Health & diagnostics')">Diagnostics</button><button type="button" class="secondary" aria-label="Dismiss error" @click="error=''">Dismiss</button></div>
 </div>
 </div></template>
+
+<style scoped>
+.lan-interface { gap:.5rem; }
+.lan-interface-name { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; min-width:0; }
+.lan-interface-name strong { overflow-wrap:anywhere; }
+.lan-address { text-align:right; overflow-wrap:anywhere; }
+</style>
+
+<style scoped>
+.workspace-header.has-native-close{position:relative;padding-inline-end:50px}
+.workspace-close{position:absolute;inset-inline-end:12px;top:9px;display:grid;place-items:center;width:29px;min-height:29px;padding:4px}
+</style>
+
+<style scoped>
+.worker-close-dialog{width:min(27rem,calc(100% - 2rem));max-height:calc(100% - 2rem);overflow:auto;padding:1rem;border:1px solid var(--line,#a5a8ae);border-radius:.55rem;background:var(--surface,Canvas);color:inherit}
+.worker-close-dialog::backdrop{background:rgba(18,24,29,.55)}
+.worker-close-dialog h2{margin:0 0 .5rem;font-size:1rem}
+.worker-close-dialog .actions{justify-content:flex-end;margin-top:.8rem}
+.reopen-command{display:block;padding:.45rem .55rem;border:1px solid var(--line,#a5a8ae);border-radius:.25rem;user-select:all}
+</style>
+
+<style scoped>
+.internet-marker{display:inline-flex;align-items:center;gap:.4rem}
+.internet-dot{display:inline-block;width:.5rem;height:.5rem;border-radius:50%;background:#858a91}
+.internet-dot-online{background:#168653}
+</style>

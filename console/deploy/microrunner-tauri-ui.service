@@ -1,0 +1,25 @@
+[Unit]
+Description=MicroRunner Debian native Worker UI on VMware console
+After=systemd-user-sessions.service systemd-logind.service microrunner-tauri-ui-install.service
+Requires=microrunner-tauri-ui-install.service
+ConditionPathExists=/var/lib/microrunner-tauri-ui-install/succeeded
+
+[Service]
+Type=exec
+User=mr-worker-ui
+Group=mr-worker-ui
+PAMName=login
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal+console
+WorkingDirectory=/var/lib/microrunner-ui
+Environment=HOME=/var/lib/microrunner-ui XDG_SESSION_TYPE=x11 XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=7
+Restart=no
+RestartSec=4
+MemoryMax=700M
+TasksMax=112
+
+ExecStart=/opt/microrunner/tauri-ui-v1/launch.sh

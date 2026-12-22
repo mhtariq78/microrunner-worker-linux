@@ -1,0 +1,14 @@
+[Unit]
+Description=Check MicroRunner public HTTPS UI permissions
+Before=microrunner-worker-ui-https.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/microrunner/check-https-ui-permissions
+RemainAfterExit=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/microrunner/https-ui
+CapabilityBoundingSet=CAP_FOWNER

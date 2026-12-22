@@ -1,0 +1,35 @@
+[Unit]
+Description=MicroRunner private Worker HTTPS fallback (operator certificate required)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/microrunner/https-ui/gateway.env
+
+[Service]
+Type=simple
+StandardOutput=journal
+StandardError=journal+console
+DynamicUser=yes
+EnvironmentFile=/etc/microrunner/https-ui/gateway.env
+LoadCredential=tls.crt:/etc/microrunner/https-ui/tls.crt
+LoadCredential=tls.key:/etc/microrunner/https-ui/tls.key
+LoadCredential=operator-ca.pem:/etc/microrunner/https-ui/operator-ca.pem
+LoadCredential=operator-pins:/etc/microrunner/https-ui/operator-pins
+ExecStart=/usr/local/bin/microrunner serve-https ${MR_WORKER_HTTPS_BIND} ${MR_WORKER_HTTPS_HOSTNAME} /opt/microrunner/https-ui/dist %d/tls.crt %d/tls.key %d/operator-ca.pem %d/operator-pins
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+TasksMax=24
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

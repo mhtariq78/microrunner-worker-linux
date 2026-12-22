@@ -1,3 +1,7 @@
+mod viewer;
+mod rest;
+mod https;
+mod operator_window;
 use microrunner_linux::{sense,worker_snapshot,runtime_snapshot};
 
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -32,7 +36,12 @@ fn show<W: Write>(out: &mut W, page: Page, host: &sense::Host) -> io::Result<()>
         Page::Runtimes => {
             writeln!(out, "\nRUNTIMES\n  Linux Podman: {} at standard local paths", yes_no(host.podman_detected))?;
             writeln!(out, "  cgroup v2: {}\n  Podman qualification: not run", yes_no(host.cgroup_v2))?;
-            writeln!(out, "  Tiny Linux VM: KVM device {}; guest boot not tested", yes_no(host.kvm_device_present))?;
+            let tiny = microrunner_linux::virtualization_preflight::collect(host);
+            writeln!(out, "  Tiny Linux VM: {} (dedicated host or VM only)", tiny.state())?;
+            for (label, passed) in tiny.checks {
+                writeln!(out, "    {}: {label}", if passed { "Pass" } else { "Not verified" })?;
+            }
+            writeln!(out, "  Guest boot and isolation are not qualified. Docker Labs: deferred.")?;
             writeln!(out, "  No runtime or service readiness is advertised.")
         }
         Page::Connection => writeln!(out, "\nCONNECTION\n  Kamaji connection and enrollment are not wired in this console build.\n  No saved identity or lease was loaded."),
@@ -80,11 +89,23 @@ fn main() -> io::Result<()> {
             }
             Ok(())
         }
+        [flag, args @ ..] if flag == "serve-https" => https::serve(args),
+        [flag] if flag == "serve-ui" => rest::serve(None),
+        [flag,option,path] if flag == "serve-ui" && option == "--lab-status" => rest::serve(Some(std::path::PathBuf::from(path))),
+        [flag,option,path,owner,group] if flag=="serve-ui" && option=="--lab-projected-status" => {
+            let parse_id=|s: &str| s.parse::<u32>().map_err(|_|io::Error::other("Expected approved numeric writer and group IDs"));
+            rest::serve_projection(microrunner_status_wire::projection::Projection::new(path.into(),parse_id(owner)?,parse_id(group)?)?)
+        },
+        [flag] if flag == "shell" => operator_window::open(),
+        [flag] if flag == "url" => { operator_window::print_url(false); Ok(()) },
+        [flag,quiet] if flag == "url" && quiet == "--quiet" => { operator_window::print_url(true); Ok(()) },
+        [flag] if flag == "ui" => viewer::open(),
+        [flag] if flag == "ui-check" => { viewer::check(); Ok(()) },
         [flag] if flag == "--version" => {
             println!("MicroRunner-Linux {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Use --page PAGE, --version, or no arguments")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Use shell, url, ui, ui-check, serve-ui, serve-https, --page PAGE, --version, or no arguments")),
     }
 }
 

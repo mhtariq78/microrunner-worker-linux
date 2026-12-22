@@ -4,6 +4,20 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[dependencies]
+microrunner-status-wire = { path = "../status-wire" }
+libc = "0.2"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pemfile = "2"
+sha2 = "0.10"
+
 [profile.release]
 strip = true
 lto = "thin"

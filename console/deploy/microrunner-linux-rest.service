@@ -1,0 +1,27 @@
+[Unit]
+Description=MicroRunner Linux read-only local console
+After=local-fs.target
+
+[Service]
+Type=simple
+User=microrunner
+Group=microrunner
+ExecStart=/usr/local/bin/microrunner serve-ui
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+MemoryMax=96M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

@@ -1,19 +1,67 @@
 import { invoke as nativeInvoke, isTauri } from '@tauri-apps/api/core';
-import snapshots from './linux-preview-snapshot.json';
+import { makeDebianSharedTransport } from './debian-shared-transport.js';
 
-export const browserPreview = !isTauri();
+import {createHttpsEnrollment} from './https-admin-enrollment.js';
+
+const native=isTauri();
+export const httpsAdminEnrollment=createHttpsEnrollment(native,nativeInvoke);
+export const nativeDesktop=native;
+export function localKamajiEnrollment(command) {
+  if (!native) throw new Error('Open the native Debian Worker to connect to Kamaji.');
+  return nativeInvoke('kamaji_enrollment',{command});
+}
+export function closeNativeWindow() {
+  if(!native) throw new Error("Close the browser tab to leave the Worker console.");
+  return nativeInvoke("worker_close_window");
+}
+const shared=import.meta.env.VITE_WORKER_UI_TRANSPORT==='shared';
+export const browserPreview = !native && !shared;
+
 const readCommands = {
   worker_command: new Set(['snapshot','refresh','refresh_job_history']),
   worker_runtime_settings: new Set(['snapshot']),
   worker_settings: new Set(['snapshot']),
+  worker_system_settings: new Set(['snapshot']),
 };
-
-export function invoke(name, {command} = {}) {
-  const action = command?.action;
-  if (!Object.hasOwn(readCommands, name) || !readCommands[name].has(action)) {
-    return Promise.reject(new Error('This action is not available until the Linux Worker is connected.'));
+const live=makeDebianSharedTransport({
+  native, invokeNative:nativeInvoke, location:globalThis.location,
+  fetcher:globalThis.fetch?.bind(globalThis),
+});
+export async function invoke(name, {command} = {}) {
+  const action=command?.action;
+  if (native && name==='worker_command' && action==='request_pairing_email') {
+    const {email,profile,requested_lease}=command;
+    return localKamajiEnrollment({action:'request',email,profile,...(requested_lease?{requested_lease}:{})});
   }
-  if (name === 'worker_settings') return Promise.resolve({service_paths:{}});
-  if (!browserPreview) return nativeInvoke(name, {command:{action}});
-  return Promise.resolve(structuredClone(name === 'worker_command' ? snapshots.worker : snapshots.runtime));
+  if (native && name==='worker_command' && action==='verify_pairing_code') {
+    return localKamajiEnrollment({action:'verify',code:command.code});
+  }
+  if (name === 'worker_enrollment_lease' && native) {
+    const got=await localKamajiEnrollment({action:'lease',lease:command});
+    if(got?.state==='lease_view' && got.lease) return got.lease;
+    throw new Error({
+      lease_unavailable:'Kamaji has not enabled lease management for this Worker.',
+      lease_conflict:'The lease changed or expired. Check its current state first.',
+      not_linked:'Connect this Worker before checking its lease.',
+      invalid_lease:'Choose a valid lease duration and expiry action.',
+      busy:'The Worker is processing another request. Try again.'
+    }[got?.state]??'Kamaji could not check this lease.');
+  }
+  if (native && name==="worker_settings" && ["snapshot","update","save"].includes(action)) {
+    return nativeInvoke(name,{command});
+  }
+  if (!Object.hasOwn(readCommands, name) || !readCommands[name].has(action)) {
+    throw new Error('This action is not available until the Linux Worker is connected.');
+  }
+  // Settings data is not yet a live Debian endpoint. Only the explicit
+  // presentation preview may supply an empty placeholder.
+  if(name === "worker_system_settings" && !native && !shared) throw new Error("Live Debian host settings are unavailable in preview.");
+  if(shared) return live(name,{command});
+  if (name === 'worker_settings') return {service_paths:{}};
+  if (native) return nativeInvoke(name, {command:{action}});
+  const local=import.meta.glob('./linux-preview-snapshot.json');
+  const {default:snapshots}=local['./linux-preview-snapshot.json']
+    ? await local['./linux-preview-snapshot.json']()
+    : await import('./linux-preview-default.json');
+  return structuredClone(name === 'worker_command' ? snapshots.worker : snapshots.runtime);
 }

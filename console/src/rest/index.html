@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MicroRunner Linux</title><link rel="stylesheet" href="/console.css"><script src="/console.js" defer></script>
+<header><h1>MicroRunner Linux</h1><span>Local diagnostics</span></header>
+<nav aria-label="Console sections"><button data-view="status" aria-current="page">Overview</button><button data-view="runtime">Podman</button><button data-view="services">Services</button><button data-view="jobs">Jobs</button><button data-view="system">System</button><button data-view="events">System Log</button><button data-view="recovery">Recovery</button><button id="details-tab" data-view="runtime-details" hidden>Podman details</button></nav>
+<main><div class="heading"><h2 id="title">Overview</h2><div class="actions"><button id="first-boot-plan" hidden>Setup plan</button><button id="runtime-details" hidden>Details</button><button id="runtime-back" hidden>Back to runtimes</button><button id="runtime-setup" hidden>Runtime setup</button><button id="refresh">Refresh</button></div></div>
+<p id="notice" role="status">Reading local diagnostics…</p>
+<table hidden><thead><tr><th scope="col">Check</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
+<p class="note">Detection does not qualify this Worker. This build does not start Podman, accept jobs, or change agreements.</p>
+<dialog aria-labelledby="setup-title">
+  <form method="dialog"><div class="heading"><h2 id="setup-title">Runtime setup</h2><button aria-label="Close runtime setup" autofocus>Close</button></div></form>
+  <p id="setup-notice" role="status">Reading prerequisites…</p>
+  <table id="setup-table" hidden><thead><tr><th scope="col">Check</th><th scope="col">Result</th></tr></thead><tbody></tbody></table>
+  <p class="note">This preview doesn’t install or start Podman. Qualification and opt-in are separate steps.</p>
+</dialog>
+<dialog id="first-boot-dialog" aria-labelledby="first-boot-title">
+  <div class="heading"><h2 id="first-boot-title">Appliance setup plan</h2><button id="wizard-close" type="button" aria-label="Close setup plan">Close</button></div>
+  <p id="wizard-progress" role="status"></p>
+  <form id="wizard-form">
+    <fieldset data-wizard-step>
+      <legend tabindex="-1">Machine and runtime</legend>
+      <label>Machine <select id="plan-machine" aria-label="Machine"><option value="vm">Virtual machine</option><option value="bare-metal">Physical computer</option></select></label>
+      <label>Console <select id="plan-display" aria-label="Console"><option value="headless">Headless</option><option value="local-display">Local app window</option></select></label>
+      <label class="check-row"><input id="plan-podman" type="checkbox"> Request Podman at setup</label>
+      <label>Planning RAM (MiB) <input id="plan-ram" type="number" min="1024" max="1048576" step="1" value="1024" required></label>
+      <label>Disk reserve (MiB) <input id="plan-disk" type="number" min="1024" max="1048576" step="1" value="4096" required></label>
+      <label>Cache limit (MiB) <input id="plan-cache" type="number" min="0" max="1048576" step="1" value="512" required></label>
+    </fieldset>
+    <fieldset data-wizard-step hidden>
+      <legend tabindex="-1">Network</legend>
+      <label>Link <select id="plan-link" aria-label="Link"><option value="none">Leave disconnected</option><option value="ethernet">Ethernet</option><option value="wifi">Wi-Fi</option></select></label>
+      <label id="plan-iface-row" hidden>Interface <input id="plan-iface" maxlength="15" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,14}"></label>
+      <label id="plan-address-mode-row" hidden>Address mode <select id="plan-address-mode" aria-label="Address mode"><option value="dhcp">DHCP</option><option value="static">Static</option></select></label>
+      <label id="plan-address-row" hidden>Address and prefix <input id="plan-address" maxlength="64" placeholder="192.168.56.7/24"></label>
+      <label id="plan-gateway-row" hidden>Gateway (optional) <input id="plan-gateway" maxlength="64"></label>
+      <p id="plan-wifi-note" class="note" hidden>Use an existing operating-system protected Wi-Fi profile. Do not enter its password here.</p>
+    </fieldset>
+    <fieldset data-wizard-step hidden>
+      <legend tabindex="-1">Management SSH</legend>
+      <label class="check-row"><input id="plan-ssh" type="checkbox"> Request key-only management SSH</label>
+      <p id="plan-ssh-note" class="note">Leave SSH off unless a separate operator and a private management subnet are available.</p>
+      <label id="plan-operator-row" hidden>Non-root operator <input id="plan-operator" maxlength="32" pattern="[a-z_][a-z0-9_\-]{0,31}"></label>
+      <label id="plan-cidr-row" hidden>Private management CIDR <input id="plan-cidr" maxlength="64" placeholder="192.168.56.0/24"></label>
+    </fieldset>
+    <fieldset data-wizard-step hidden>
+      <legend tabindex="-1">Review</legend>
+      <p>Download the settings-only plan and validate it with the local appliance planner. This console will not apply it, start Podman, or enable SSH.</p>
+      <pre id="plan-preview" aria-label="Setup plan JSON"></pre>
+    </fieldset>
+    <div class="wizard-buttons">
+      <button id="wizard-back" type="button" hidden>Back</button>
+      <button id="wizard-next" type="submit">Next</button>
+      <button id="wizard-download" type="button" hidden>Download plan</button>
+    </div>
+  </form>
+</dialog>
+</main>
+</html>

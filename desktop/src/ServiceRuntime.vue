@@ -26,8 +26,11 @@ onUnmounted(()=>clearInterval(timer));
         <p class="note">No runtime fixture has been run by this build. Service tests and agreements are not enabled.</p>
       </article>
       <article class="runtime-mode">
-        <div class="runtime-mode-heading"><strong>Tiny Linux VM</strong><span class="pill">Not qualified</span></div>
-        <p class="note">KVM device {{view.kvm_device_present?'detected':'not detected'}}. A real guest boot has not been verified.</p>
+        <div class="runtime-mode-heading"><strong>Tiny Linux VM</strong><span class="pill">{{view.tiny_linux?.state ?? 'Preflight unavailable'}}</span></div>
+        <p class="note">Opt-in on a dedicated host or VM only. Preflight does not qualify a guest or enable jobs.</p>
+        <ul v-if="view.tiny_linux" class="note">
+          <li v-for="check in view.tiny_linux.checks" :key="check.label">{{check.passed ? 'Pass' : 'Not verified'}}: {{check.label}}</li>
+        </ul>
       </article>
     </div>
     <p class="note runtime-caution">Hardware and executable detection never authorizes a job.</p>

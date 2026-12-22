@@ -2,6 +2,7 @@ import { invoke } from './linux-bridge.js';
 export const worker = Object.freeze({
  enrollmentLease:command=>invoke('worker_enrollment_lease',{command}),
  runtimeSnapshot:()=>invoke('worker_runtime_settings',{command:{action:'snapshot'}}),
+ systemSettings:()=>invoke('worker_system_settings',{command:{action:'snapshot'}}),
  settings:command=>invoke('worker_settings',{command}),
  refreshJobHistory:()=>invoke('worker_command',{command:{action:'refresh_job_history'}}),
  snapshot:()=>invoke('worker_command',{command:{action:'snapshot'}}),
@@ -13,6 +14,9 @@ export const worker = Object.freeze({
  retestStaticService:()=>invoke('worker_command',{command:{action:'retest_static_service'}}),
  stageService:(id,enabled)=>invoke('worker_command',{command:{action:'stage_service',id,enabled}}),
  discardServiceEdits:()=>invoke('worker_command',{command:{action:'discard_service_edits'}}),
+ stagePodmanAgreement:(id,opted_in)=>invoke('worker_command',{command:{action:'stage_podman_agreement',id,opted_in}}),
+ discardPodmanAgreementEdits:()=>invoke('worker_command',{command:{action:'discard_podman_agreement_edits'}}),
+ savePodmanAgreement:()=>invoke('worker_command',{command:{action:'save_podman_agreement'}}),
  saveServiceAgreement:()=>invoke('worker_command',{command:{action:'save_service_agreement'}}),
  addManagedCloudflareProfiles:profile_id=>invoke('worker_command',{command:{action:'add_managed_cloudflare_profiles',profile_id}}),
  saveTunnelProfile:profile=>invoke('worker_command',{command:{action:'save_local_tunnel_profile',profile}}),
