@@ -18,9 +18,11 @@ PENDING = "kamaji-ui-enrollment.json"
 MAX_AGE = 600
 APPROVAL_AGE = 48 * 3600
 PNG_PILOT_WORKER = "0bc2bfc750b3b857d130a51e66597a65"
+BATCH_RELEASE_SERVICES = frozenset(("image-reducer","word-to-pdf","synthetic-render","data-analytics"))
 REQUEST_FIELDS = {"status": {"action"}, "request": {"action", "email"},
                   "verify": {"action", "code"}, "approval": {"action"}, "lease": {"action", "lease"}, "agreements": {"action"},
-                  "agreement-save": {"action", "service", "opt_in", "revision"}}
+                  "agreement-save": {"action", "service", "opt_in", "revision"},
+                  "agreement-save-set": {"action","worker","enable","disable","revision"}}
 CONFIGS = {
     "preview": ("/opt/mr-vps-preview/debian-kamaji-link-canary.py", "/var/lib/mr-vps-preview", "mr-vps-preview"),
     "standard": ("/usr/libexec/microrunner/debian-kamaji-link-canary.py", "/var/lib/microrunner/production-enrollment", "microrunner-worker"),
@@ -64,6 +66,16 @@ def validate(req):
     if req["action"] == "agreement-save":
         if (req["service"] != "image-reducer" or type(req["opt_in"]) is not bool
                 or type(req["revision"]) is not int or not 0 <= req["revision"] < 2**53-1):
+            raise Refused("invalid_agreement_selection")
+    if req["action"]=="agreement-save-set":
+        enable,disable=req["enable"],req["disable"]
+        if (type(req["worker"]) is not str or re.fullmatch(r"[0-9a-f]{32}",req["worker"]) is None
+                or type(enable) is not list or type(disable) is not list
+                or not (enable or disable)
+                or len(enable)+len(disable)>len(BATCH_RELEASE_SERVICES)
+                or any(type(v) is not str or v not in BATCH_RELEASE_SERVICES for v in enable+disable)
+                or len(set(enable+disable))!=len(enable+disable)
+                or type(req["revision"]) is not int or not 0<=req["revision"]<2**53-1):
             raise Refused("invalid_agreement_selection")
     if "lease" in req and req["lease"] != {"action":"status"}:
         lease_terms(req["lease"], managed=True)
@@ -274,6 +286,26 @@ def agreement_change(api,old,request):
     return reply
 
 
+def agreement_change_set(api,old,request):
+    """One explicit native-admin revision update for a qualified batch set."""
+    current=agreement_snapshot(api,old)
+    if current["revision"]!=request["revision"]:raise Refused("agreement_conflict")
+    rows={r["id"]:r for r in current["rows"]}
+    enable,disable=set(request["enable"]),set(request["disable"])
+    if not enable|disable<=rows.keys():raise Refused("agreement_unavailable")
+    if any(rows[k]["agreed"] is not True and rows[k]["eligible"] is not True for k in enable):
+        raise Refused("agreement_not_qualified")
+    before={r["id"] for r in current["rows"] if r["agreed"] is True}
+    selected=(before|enable)-disable
+    if selected==before:return current
+    payload={"revision":current["revision"],"enabled":[],"podman_enabled":sorted(selected)}
+    reply=parse_agreements(fixed_post(api["HTTPS"](),"/worker/v1/hostable/save",payload,200,old["credential"]))
+    actual={r["id"] for r in reply["rows"] if r["agreed"] is True}
+    if reply["revision"]!=current["revision"]+1 or actual!=selected:
+        raise Refused("agreement_result_unverified")
+    return reply
+
+
 def lease_request(api, old, key, command, stamp):
     if not old:
         raise Refused("not_linked")
@@ -367,6 +399,13 @@ def process(api, d, req, clock=lambda: int(time.time())):
             if ident != PNG_PILOT_WORKER:
                 raise Refused("agreement_wrong_worker")
             return {**response("agreements_view",ident,relink),"agreements":agreement_change(api,old,req)}
+
+        if action == "agreement-save-set":
+            # Same native socket peer, enrolled identity and locked state as
+            # status. No hardcoded machine preference or legacy grant.
+            if not relink:raise Refused("not_linked")
+            if req["worker"]!=ident:raise Refused("agreement_wrong_worker")
+            return {**response("agreements_view",ident,relink),"agreements":agreement_change_set(api,old,req)}
 
         if action == "lease":
             return {**response("lease_view", ident, relink), "lease": lease_request(api, old, key, req["lease"], now)}

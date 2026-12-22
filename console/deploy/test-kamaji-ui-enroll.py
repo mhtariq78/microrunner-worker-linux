@@ -121,6 +121,29 @@ class Test(unittest.TestCase):
             with self.assertRaises(sut.Refused) as error:sut.fixed_post(net,"/worker/v1/hostable/save",payload,200,OLD["credential"])
             self.assertEqual(error.exception.state,"agreement_conflict")
 
+    def test_batch_agreement_set_is_atomic_and_preserves_unrelated_selection(self):
+        def catalog(revision, selected, eligible):
+            ids=("image-reducer","word-to-pdf","synthetic-render","data-to-excel")
+            return {"revision":revision,"services":[{"id":v,"label":v,"reason":""} for v in ids],
+                "podman_agreements":[{"service":v,"runtime":"linux-podman","opted_in":v in selected,
+                                     "selectable":v in eligible,"reason":""} for v in ids]}
+        req={"action":"agreement-save-set","worker":ID,"enable":["image-reducer","word-to-pdf"],"disable":[],"revision":4}
+        with patch.object(sut,"fixed_post",side_effect=[catalog(4,{"synthetic-render"},{"image-reducer","word-to-pdf"}),
+                catalog(5,{"image-reducer","word-to-pdf","synthetic-render"},{"image-reducer","word-to-pdf"})]) as http:
+            result=sut.process(self.net,self.d,req,lambda:self.clock)
+            self.assertEqual(result["worker_id"],ID)
+            self.assertEqual(result["agreements"]["revision"],5)
+            self.assertEqual(http.call_args.args[1:],("/worker/v1/hostable/save",{"revision":4,"enabled":[],"podman_enabled":["image-reducer","synthetic-render","word-to-pdf"]},200,OLD["credential"]))
+            self.assertNotIn("credential",json.dumps(result))
+        with patch.object(sut,"fixed_post",return_value=catalog(4,set(),{"image-reducer"})) as http:
+            with self.assertRaises(sut.Refused):sut.process(self.net,self.d,req,lambda:self.clock)
+            self.assertEqual(http.call_count,1)
+        with patch.object(sut,"fixed_post") as http:
+            with self.assertRaises(sut.Refused):sut.process(self.net,self.d,req|{"worker":"0"*32},lambda:self.clock)
+            http.assert_not_called()
+        for bad in (req|{"enable":["data-to-excel"]},req|{"disable":["image-reducer"]},req|{"revision":True}):
+            with self.assertRaises(sut.Refused):sut.process(self.net,self.d,bad,lambda:self.clock)
+
     @patch.object(sut,"PNG_PILOT_WORKER",ID)
     def test_explicit_png_opt_in_preserves_other_service_and_revision(self):
         def catalog(revision, png, eligible):
