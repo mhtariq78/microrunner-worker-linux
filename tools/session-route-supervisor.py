@@ -22,7 +22,7 @@ ENROLLED=Path("/var/lib/mr-vps-preview")
 BIN=Path("/opt/microrunner/debian-release/bin/microrunner-debian-worker")
 FIELDS={"worker","build","release","image","route_id","service","profile","hostname","admission_sha256","valid_from","authorization_until","memory_mib","cpu_milli","slots"}
 SIG=re.compile(r"[a-f0-9]{128}")
-KIND={"text-chat":"text","multimedia-messaging":"multimedia","voice-call":"voice","video-call":"video","group-text-chat":"group-text","group-multimedia-chat":"group-multimedia","group-voice-call":"group-voice","group-video-call":"group-video","one-to-one-meetup":"meetup","group-meetup":"group-meetup","screen-share":"screen-share","whiteboard":"whiteboard"}
+KIND={"text-chat":"text","multimedia-messaging":"multimedia","voice-call":"voice","video-call":"video","group-text-chat":"group-text","group-multimedia-chat":"group-multimedia","group-voice-call":"group-voice","group-video-call":"group-video","one-to-one-meetup":"meetup","group-meetup":"group-meetup","screen-share":"screen-share","whiteboard":"whiteboard","web-hosting-service-static":"static"}
 
 
 def read(path,owner,limit,secret=False):
@@ -49,6 +49,7 @@ def parse(raw,worker_public,local_build,now):
         or type(d["route_id"]) is not str or not signer.ID.fullmatch(d["route_id"]) or type(d["hostname"]) is not str or not health.HOST.fullmatch(d["hostname"])
         or type(d["memory_mib"]) is not int or not 32<=d["memory_mib"]<=4096 or type(d["slots"]) is not int or not 1<=d["slots"]<=1024):raise ValueError("Exact Worker/image release not authorized")
     if d["service"]=="whiteboard" and d["slots"]>4:raise ValueError("Whiteboard slot limit")
+    if d["service"]=="web-hosting-service-static" and (d["slots"]>100 or not signer.DIGEST.fullmatch(data["admission"])):raise ValueError("Static scope limit")
     expected=hashlib.sha256(signer.canonical({k:d[k] for k in ("image","service","profile")})).hexdigest()
     if d["release"]!=expected:raise ValueError("Foreign image release")
     for role,field in (("operator","authorization"),("qualifier","qualification")):

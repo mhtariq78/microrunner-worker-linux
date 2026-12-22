@@ -31,6 +31,9 @@ PATH=re.compile(r"/[a-zA-Z0-9_./-]{0,511}(?:\?after=[0-9]{1,9})?")
 WHITEBOARD=re.compile(r"/api/whiteboard/(?:create|join|state|action|close)(?:\?since=(?:-1|[0-9]{1,7}))?")
 
 
+STATIC=re.compile(r"/internal/v1/sites/[a-f0-9]{32}(?:/index\.html|/site\.css)?")
+STATIC_CREATE=re.compile(r"/internal/v1/sites/[a-f0-9]{32}")
+
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self,path):
         self.socket_path=str(path)
@@ -77,15 +80,16 @@ def handler(pin,proof_port,current,*,unix_factory=UnixHTTP,tcp_factory=http.clie
             try:
                 if self.client_address[0]!="127.0.0.1" or not current():return self.denied(503)
                 is_board=getattr(pin.route,"service",None)=="whiteboard"
-                valid_path=(self.path in (PROOF,"/internal/v2/session-origin-probe") or WHITEBOARD.fullmatch(self.path)) if is_board else PATH.fullmatch(self.path)
-                if not valid_path or "//" in self.path or ".." in self.path or self.path.startswith("/internal/") and self.path not in (PROOF,"/internal/v2/session-origin-probe"):
+                is_static=getattr(pin.route,"service",None)=="web-hosting-service-static"
+                valid_path=(self.path in (PROOF,"/internal/v2/session-origin-probe") or STATIC.fullmatch(self.path)) if is_static else (self.path in (PROOF,"/internal/v2/session-origin-probe") or WHITEBOARD.fullmatch(self.path)) if is_board else PATH.fullmatch(self.path)
+                if not valid_path or "//" in self.path or ".." in self.path or self.path.startswith("/internal/") and self.path not in (PROOF,"/internal/v2/session-origin-probe") and not (is_static and STATIC.fullmatch(self.path)):
                     return self.denied(404)
                 if self.headers.get_all("Host",[])!=[pin.hostname] or self.headers.get_all("Transfer-Encoding",[]):
                     return self.denied(403)
                 a=self.headers.get_all("X-MicroRunner-Admission",[])
                 if len(a)!=1 or not hmac.compare_digest(a[0],pin.route.admission):return self.denied(403)
                 headers={}
-                for name in REQUEST_HEADERS+(("X-Whiteboard-Client","X-MicroRunner-Board-Owner") if is_board else ()):
+                for name in REQUEST_HEADERS+(("X-Whiteboard-Client","X-MicroRunner-Board-Owner") if is_board else ("X-MicroRunner-Static-Assignment",) if is_static else ()):
                     vals=self.headers.get_all(name,[])
                     if len(vals)>1 or vals and (len(vals[0])>4096 or any(ord(c)<32 or ord(c)>126 for c in vals[0])):
                         return self.denied(400)
@@ -96,7 +100,7 @@ def handler(pin,proof_port,current,*,unix_factory=UnixHTTP,tcp_factory=http.clie
                         return self.denied(400)
                     body=self.rfile.read(int(lengths[0]))
                     if len(body)!=int(lengths[0]):return self.denied(400)
-                elif self.command in ("GET","HEAD") and lengths in ([],["0"]):body=None
+                elif (self.command in ("GET","HEAD") or is_static and self.command=="DELETE" and STATIC_CREATE.fullmatch(self.path)) and lengths in ([],["0"]):body=None
                 else:return self.denied(405)
                 if self.path==PROOF:
                     if self.command!="POST" or body is None or len(body)>512:return self.denied(403)
@@ -123,7 +127,7 @@ def handler(pin,proof_port,current,*,unix_factory=UnixHTTP,tcp_factory=http.clie
             except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException):self.denied(503)
             finally:
                 if connection is not None:connection.close()
-        do_GET=forward;do_HEAD=forward;do_POST=forward
+        do_GET=forward;do_HEAD=forward;do_POST=forward;do_DELETE=forward
     return Gateway
 
 

@@ -113,7 +113,7 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
             if origin_gateway:
                 helpers+=("session-route-origin-gateway.py","session-route-group-plan.py")
             if group_stage:
-                helpers+=("session-route-group-stage.py","session-route-container-start.py")
+                helpers+=("session-route-group-stage.py","session-route-container-start.py","word-sample-pdf-fingerprint.py")
             for helper in helpers:
                 source = review_tools / helper
                 if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:

@@ -43,7 +43,7 @@ def plan(raw,public,build,headroom,*,image_ready,port_available,now):
     doc=json.loads(raw,object_pairs_hook=sup.health.unique)
     if (type(doc) is not dict or set(doc)!={"schema","operator","qualifier","kamaji","entries"}
         or type(doc["schema"]) is not int or doc["schema"]!=2 or type(doc["entries"]) is not list
-        or not 1<=len(doc["entries"])<=12):
+        or not 1<=len(doc["entries"])<=13):
         raise ValueError("Expected one bounded Worker route group")
     routes=[];pins=set();hosts=set();services=set();ports=set();images=set();held=[]
     for item in doc["entries"]:
