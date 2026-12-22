@@ -47,7 +47,9 @@ def emit(root, name, body, mode):
     path.chmod(mode)
 
 
-def package(binary, expected, out, *, version=VERSION, review_tools=None, relay_tools=False):
+def package(binary, expected, out, *, version=VERSION, review_tools=None, relay_tools=False, origin_gateway=False):
+    if origin_gateway and not relay_tools:
+        raise ValueError("Origin gateway requires reviewed relay tools")
     if relay_tools and review_tools is None:
         raise ValueError("Relay review tools require the reviewed source directory")
     if type(version) is not str or not re.fullmatch(r"0\.1\.[1-9][0-9]*~[a-z0-9]+", version):
@@ -106,6 +108,8 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
                      "session-route-host-health.py", "session-route-supervisor.py")
             if relay_tools:
                 helpers+=("session-turn-probe.py","session-relay-ticket.py","session-relay-cache.py")
+            if origin_gateway:
+                helpers+=("session-route-origin-gateway.py","session-route-group-plan.py")
             for helper in helpers:
                 source = review_tools / helper
                 if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:
@@ -138,9 +142,10 @@ def main():
     p.add_argument("--version", default=VERSION)
     p.add_argument("--review-tools", type=Path)
     p.add_argument("--include-session-relay-tools", action="store_true")
+    p.add_argument("--include-session-origin-gateway", action="store_true")
     a = p.parse_args()
     try:
-        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools, relay_tools=a.include_session_relay_tools))
+        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools, relay_tools=a.include_session_relay_tools, origin_gateway=a.include_session_origin_gateway))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         p.error(str(e))
 

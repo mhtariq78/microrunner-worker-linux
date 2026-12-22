@@ -1,5 +1,6 @@
 import hashlib,json,ssl,unittest,socket,subprocess,threading
 from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from http.client import HTTPSConnection
@@ -48,5 +49,14 @@ class HostHealth(unittest.TestCase):
                         with self.assertRaises(ValueError):m.origin(p,context=trust)
                         with self.assertRaises(ssl.SSLError):m.origin(p)
                 finally:server.shutdown();t.join(2)
+
+    def test_allocatable_memory_preserves_control_reserve(self):
+        from types import SimpleNamespace
+        for available,expected in ((1024,512),(300,0)):
+            cpu=iter(("cpu 10 0 0 90 0 0 0 0","cpu 20 0 0 180 0 0 0 0"))
+            def path(name):
+                return SimpleNamespace(read_text=lambda:next(cpu) if name=="/proc/stat" else "MemAvailable: "+str(available*1024)+" kB")
+            with patch.object(m,"Path",side_effect=path),patch.object(m.time,"sleep"):
+                self.assertEqual(m.resources(),(10,expected))
 
 if __name__=="__main__":unittest.main()

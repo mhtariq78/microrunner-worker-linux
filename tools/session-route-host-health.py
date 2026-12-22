@@ -97,7 +97,8 @@ def resources():
     percent=(100*((after-total)-(free-idle)))//(after-total)
     lines=Path("/proc/meminfo").read_text().splitlines();m=[int(x.split()[1])//1024 for x in lines if x.startswith("MemAvailable:")]
     if len(m)!=1 or not 0<=m[0]<=4_194_304:raise ValueError("Memory accounting missing")
-    return percent,m[0]
+    # Hold a conservative local control/batch reserve before sharing session headroom.
+    return percent,max(0,m[0]-512)
 
 
 def measured(pin,relay_probe,*,probe=origin,clock=time.time):
