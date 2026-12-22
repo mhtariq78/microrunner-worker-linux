@@ -47,7 +47,9 @@ def emit(root, name, body, mode):
     path.chmod(mode)
 
 
-def package(binary, expected, out, *, version=VERSION, review_tools=None):
+def package(binary, expected, out, *, version=VERSION, review_tools=None, relay_tools=False):
+    if relay_tools and review_tools is None:
+        raise ValueError("Relay review tools require the reviewed source directory")
     if type(version) is not str or not re.fullmatch(r"0\.1\.[1-9][0-9]*~[a-z0-9]+", version):
         raise ValueError("Invalid review package version")
     name = f"{PACKAGE}_{version}_amd64.deb"
@@ -99,9 +101,12 @@ Description: MicroRunner Debian batch Worker, multi-service release-set review
         emit(root, f"usr/share/doc/{PACKAGE}/BUILD-SHA256", (expected + "\n").encode("ascii"), 0o644)
         if review_tools is not None:
             hashes = []
-            for helper in ("qualify-batch-recipes.py", "session-route-proof-worker.py",
-                           "debian-batch-release-import.py", "debian-batch-agreements.py",
-                           "session-route-host-health.py", "session-route-supervisor.py"):
+            helpers=("qualify-batch-recipes.py", "session-route-proof-worker.py",
+                     "debian-batch-release-import.py", "debian-batch-agreements.py",
+                     "session-route-host-health.py", "session-route-supervisor.py")
+            if relay_tools:
+                helpers+=("session-turn-probe.py","session-relay-ticket.py","session-relay-cache.py")
+            for helper in helpers:
                 source = review_tools / helper
                 if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024:
                     raise ValueError("Expected reviewed helper " + helper)
@@ -132,9 +137,10 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--version", default=VERSION)
     p.add_argument("--review-tools", type=Path)
+    p.add_argument("--include-session-relay-tools", action="store_true")
     a = p.parse_args()
     try:
-        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools))
+        print(package(a.binary, a.binary_sha256, a.output, version=a.version, review_tools=a.review_tools, relay_tools=a.include_session_relay_tools))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         p.error(str(e))
 
