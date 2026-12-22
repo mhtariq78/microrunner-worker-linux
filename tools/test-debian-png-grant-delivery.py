@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 from contextlib import nullcontext
+from tempfile import TemporaryDirectory
 import runpy
 import ssl
 from types import SimpleNamespace
@@ -48,6 +49,19 @@ class Delivery(unittest.TestCase):
         bundle["grant"]["qualification"]="0"*128
         with self.assertRaises(Exception):
             self.verify(pins,bundle)
+
+    def test_verified_package_is_exclusive_and_does_not_replace(self):
+        pins,bundle=self.bundle()
+        self.verify(pins,bundle)
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            dest=d["stage_verified_package"](base,d["canonical"](bundle))
+            self.assertEqual(json.loads(dest.read_bytes()),bundle)
+            self.assertEqual(dest.stat().st_mode & 0o777,0o600)
+            old=dest.read_bytes()
+            with self.assertRaises(RuntimeError):
+                d["stage_verified_package"](base,d["canonical"](bundle))
+            self.assertEqual(dest.read_bytes(),old)
 
     def test_fetch_only_exact_authenticated_fixed_route(self):
         pins,bundle=self.bundle()

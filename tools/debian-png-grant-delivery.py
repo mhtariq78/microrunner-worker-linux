@@ -12,6 +12,7 @@ import runpy
 import stat
 import ssl
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -103,9 +104,28 @@ def fetch(api, state, connection=http.client.HTTPSConnection):
         finally:
             conn.close()
 
+def stage_verified_package(base,raw):
+    """Exclusive one-time staging. No replacement or retry after uncertain activation."""
+    value=public_bundle(json.loads(raw,object_pairs_hook=unique))
+    target=base/"grant-package.json"
+    if os.path.lexists(target):raise RuntimeError("Existing package requires reconciliation")
+    fd,name=tempfile.mkstemp(prefix=".png-delivery-",dir=base)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,"wb") as out:
+            out.write(canonical(value)+b"\n");out.flush();os.fchmod(out.fileno(),0o600);os.fsync(out.fileno())
+        os.link(tmp,target,follow_symlinks=False)
+        d=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(d)
+        finally:os.close(d)
+    finally:tmp.unlink(missing_ok=True)
+    return target
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--fetch-public",action="store_true",help="Existing dedicated Worker account only")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--fetch-public",action="store_true",help="Existing dedicated Worker account only")
+    mode.add_argument("--activate-once",action="store_true",help="Explicit local authorization for one exact PNG pilot")
     a=p.parse_args()
     if a.fetch_public:
         if os.geteuid()==0 or os.geteuid()!=pwd.getpwnam("mr-vps-preview").pw_uid:
@@ -119,7 +139,7 @@ def main():
             print("NO_CURRENT_GRANT",file=sys.stderr);return 3
         sys.stdout.buffer.write(raw+b"\n")
         return 0
-    # Root-side plan only. No writes, no consent and no service start.
+    # Root plan is default; activation requires explicit local --activate-once.
     if os.geteuid()!=0:
         raise ValueError("Use approved root maintenance")
     for directory in (BASE,*BASE.parents,TRUST.parent,*TRUST.parent.parents):
@@ -135,12 +155,27 @@ def main():
     root_owned(script)
     got=subprocess.run(["/usr/sbin/runuser","-u","mr-vps-preview","--","/usr/bin/python3","-I","-B",str(script),"--fetch-public"],
                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15,check=False)
-    if got.returncode!=0:
-        print("PNG_GRANT_NOT_AVAILABLE; DISPATCH_UNCHANGED")
+    if got.returncode==3:
+        print("PNG_GRANT_NOT_AVAILABLE; NO_WRITE")
         return 3
+    if got.returncode!=0:
+        raise RuntimeError("Authenticated grant retrieval failed")
     verifier=runpy.run_path(str(activate))["checked_bundle"]
     record,_,_=verify_delivery(got.stdout,pins,int(time.time()),verifier)
-    print("PNG_GRANT_DELIVERY_VERIFIED_NO_WRITE EXPIRES="+str(record["expires_at"]))
+    if not a.activate_once:
+        print("PNG_GRANT_DELIVERY_VERIFIED_NO_WRITE EXPIRES="+str(record["expires_at"]))
+        return 0
+    # The root-owned locally selected signer pins and exact, separately signed
+    # grant are necessary but do not substitute for the explicit local mode.
+    # The pinned activation script checks the runtime, current agreement and
+    # service state, performs the exact single-service opt-in and starts only
+    # the expiring batch unit. It may never execute arbitrary remote commands.
+    stage_verified_package(BASE,got.stdout)
+    try:
+        subprocess.run(["/usr/bin/python3","-I","-B",str(activate)],timeout=180,check=True)
+    except (OSError,subprocess.SubprocessError):
+        print("PNG_ACTIVATION_OUTCOME_UNVERIFIED_RECONCILE; DO_NOT_RETRY",file=sys.stderr)
+        return 4
     return 0
 
 if __name__=="__main__":
@@ -148,5 +183,5 @@ if __name__=="__main__":
         sys.exit(main())
     except Exception:
         # Avoid logging credentials, private enrollment details or raw responses.
-        print("PNG_GRANT_DELIVERY_HELD; DISPATCH_UNCHANGED",file=sys.stderr)
+        print("PNG_GRANT_DELIVERY_HELD; CHECK_STATE",file=sys.stderr)
         sys.exit(2)
