@@ -1,7 +1,8 @@
 import hashlib
+import errno
 import json
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 from tempfile import TemporaryDirectory
 import runpy
 import ssl
@@ -62,6 +63,22 @@ class Delivery(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 d["stage_verified_package"](base,d["canonical"](bundle))
             self.assertEqual(dest.read_bytes(),old)
+
+    def test_fetch_state_busy_is_pre_stage_retry(self):
+        @contextmanager
+        def busy():
+            raise BlockingIOError(errno.EAGAIN,"private state detail")
+            yield
+        with self.assertRaisesRegex(d["FetchRetry"],"^STATE_BUSY$"):
+            d["fetch"]({},SimpleNamespace(locked=busy))
+
+    def test_transport_retry_and_tls_hold_are_distinct(self):
+        f=d["fetch"]
+        for exc,kind,marker in ((TimeoutError("private"),d["FetchRetry"],"TRANSPORT_NOT_READY"),
+                                (ssl.SSLCertVerificationError("private"),d["FetchHeld"],"TLS_HELD")):
+            with patch.dict(f.__globals__,{"_fetch":lambda *_:(_ for _ in ()).throw(exc)}):
+                with self.assertRaisesRegex(kind,"^"+marker+"$"):
+                    f({},None)
 
     def test_fetch_only_exact_authenticated_fixed_route(self):
         pins,bundle=self.bundle()

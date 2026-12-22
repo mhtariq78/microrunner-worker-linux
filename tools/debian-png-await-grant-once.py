@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Bounded locally authorized exact PNG pilot, waiting only on absent grant."""
+"""Bounded locally authorized exact PNG pilot, waiting on absent grant or safe pre-stage fetch retry."""
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -10,7 +11,7 @@ import sys
 import time
 
 DELIVERY=Path("/opt/microrunner/png-consent-review/debian-png-grant-delivery.py")
-PIN="35f62d5b55195152d3b6b5447873d5963c82d1f8eb76b5a2c7eb9237fdf5d62f"
+PIN="f6578c653027adf00fe191a2a3bf8811dce816f2c8677e3b50849ced0768b3bc"
 MAX_WINDOW=7200
 
 def await_grant(deadline,invoke,clock=time.time,sleep=time.sleep):
@@ -20,8 +21,8 @@ def await_grant(deadline,invoke,clock=time.time,sleep=time.sleep):
     while int(clock())<deadline:
         rc=invoke()
         if rc==0:return 0
-        if rc!=3:
-            # Only an explicitly absent ready grant is safe to retry.
+        if rc not in (3,5):
+            # Only an absent grant or explicitly pre-stage failure may retry.
             print("PNG_DELIVERY_ATTEMPT_HELD; RECONCILE",flush=True)
             return rc
         remaining=deadline-int(clock())
@@ -52,7 +53,11 @@ def main():
         if result.returncode!=3:
             # Relay only markers, never raw response/tracebacks.
             for line in result.stdout.decode("utf-8",errors="replace").splitlines():
-                if line.startswith(("PNG_NATIVE_PILOT_STARTED WORKER=","PNG_NATIVE_CONSENT_HELPERS_INSTALLED_DISABLED","PNG_BATCH_USER_RUNTIME_READY")):
+                if (line.startswith(("PNG_NATIVE_PILOT_STARTED WORKER=","PNG_NATIVE_CONSENT_HELPERS_INSTALLED_DISABLED","PNG_BATCH_USER_RUNTIME_READY"))
+                    or line in ("PNG_FETCH_RETRY_STATE_BUSY","PNG_FETCH_RETRY_TRANSPORT_NOT_READY","PNG_FETCH_RETRY_HTTP_TEMPORARY",
+                                "PNG_FETCH_HELD_TLS_HELD","PNG_FETCH_HELD_HTTP_CONTENT_HELD","PNG_FETCH_LOCAL_STATE_HELD",
+                                "PNG_FETCH_SUBPROCESS_HELD","PNG_LOCAL_GRANT_VERIFICATION_HELD")
+                    or re.fullmatch(r"PNG_FETCH_HELD_HTTP_[1-5][0-9]{2}",line)) :
                     print(line[:240],flush=True)
         return result.returncode
     return await_grant(a.deadline,invoke)

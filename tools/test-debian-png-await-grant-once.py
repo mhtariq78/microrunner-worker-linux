@@ -6,8 +6,8 @@ import unittest
 f=runpy.run_path(str(Path(__file__).with_name("debian-png-await-grant-once.py")))["await_grant"]
 
 class Await(unittest.TestCase):
-    def test_retries_only_absent_grant_then_stops_on_success(self):
-        invoke=Mock(side_effect=[3,3,0])
+    def test_retries_absent_grant_and_pre_stage_fault_then_stops_on_success(self):
+        invoke=Mock(side_effect=[3,5,0])
         self.assertEqual(f(1100,invoke,clock=Mock(side_effect=[1000,1000,1001,1016,1017,1032]),sleep=Mock()),0)
         self.assertEqual(invoke.call_count,3)
 

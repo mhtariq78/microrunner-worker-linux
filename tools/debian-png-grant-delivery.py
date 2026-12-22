@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import http.client
 import json
+import errno
+import socket
 import os
 from pathlib import Path
 import pwd
@@ -71,7 +73,24 @@ def root_owned(path, *,directory=False):
         raise ValueError("Untrusted root-owned path")
     return s
 
+class FetchRetry(Exception):
+    """Read-only fetch failure before any package can be staged."""
+class FetchHeld(Exception):
+    """Fixed diagnostic, not raw network or enrollment data."""
+
 def fetch(api, state, connection=http.client.HTTPSConnection):
+    try:
+        return _fetch(api,state,connection)
+    except BlockingIOError as exc:
+        if exc.errno in (errno.EAGAIN,errno.EWOULDBLOCK):
+            raise FetchRetry("STATE_BUSY") from None
+        raise
+    except ssl.SSLError:
+        raise FetchHeld("TLS_HELD") from None
+    except (TimeoutError,ConnectionError,socket.gaierror,http.client.RemoteDisconnected):
+        raise FetchRetry("TRANSPORT_NOT_READY") from None
+
+def _fetch(api, state, connection):
     with state.locked():
         session=state.session()
         if set(session)!={"worker_id","credential"} or session["worker_id"]!=WORKER:
@@ -91,8 +110,12 @@ def fetch(api, state, connection=http.client.HTTPSConnection):
                 "Authorization":"Bearer "+token,"X-MicroRunner-Agreement":"4",
                 "X-MicroRunner-Grant-Delivery":"1"})
             response=conn.getresponse()
-            if response.status!=200 or response.getheader("Content-Type","").split(";")[0].strip()!="application/json":
-                raise ValueError("Kamaji grant response unavailable")
+            if response.status in (429,502,503,504):
+                raise FetchRetry("HTTP_TEMPORARY")
+            if response.status!=200:
+                raise FetchHeld("HTTP_"+str(response.status))
+            if response.getheader("Content-Type","").split(";")[0].strip()!="application/json":
+                raise FetchHeld("HTTP_CONTENT_HELD")
             raw=response.read(32769)
             if len(raw)>32768:
                 raise ValueError("Oversized Kamaji response")
@@ -134,7 +157,14 @@ def main():
             root_owned(directory,directory=True)
         root_owned(ENROLL)
         api=runpy.run_path(str(ENROLL))
-        raw=fetch(api,api["State"](STATE))
+        try:
+            raw=fetch(api,api["State"](STATE))
+        except FetchRetry as exc:
+            print("PNG_FETCH_RETRY_"+str(exc),file=sys.stderr);return 5
+        except FetchHeld as exc:
+            print("PNG_FETCH_HELD_"+str(exc),file=sys.stderr);return 2
+        except (OSError,ValueError,TypeError):
+            print("PNG_FETCH_LOCAL_STATE_HELD",file=sys.stderr);return 2
         if raw is None:
             print("NO_CURRENT_GRANT",file=sys.stderr);return 3
         sys.stdout.buffer.write(raw+b"\n")
@@ -158,10 +188,24 @@ def main():
     if got.returncode==3:
         print("PNG_GRANT_NOT_AVAILABLE; NO_WRITE")
         return 3
+    marker=got.stderr.decode("ascii",errors="replace").strip()
+    if got.returncode==5 and marker in {
+        "PNG_FETCH_RETRY_STATE_BUSY","PNG_FETCH_RETRY_TRANSPORT_NOT_READY","PNG_FETCH_RETRY_HTTP_TEMPORARY"}:
+        print(marker,flush=True)
+        return 5
     if got.returncode!=0:
-        raise RuntimeError("Authenticated grant retrieval failed")
+        if re.fullmatch(r"PNG_FETCH_HELD_HTTP_[1-5][0-9]{2}",marker) or marker in {
+            "PNG_FETCH_HELD_TLS_HELD","PNG_FETCH_HELD_HTTP_CONTENT_HELD","PNG_FETCH_LOCAL_STATE_HELD"}:
+            print(marker,flush=True)
+        else:
+            print("PNG_FETCH_SUBPROCESS_HELD",flush=True)
+        return 2
     verifier=runpy.run_path(str(activate))["checked_bundle"]
-    record,_,_=verify_delivery(got.stdout,pins,int(time.time()),verifier)
+    try:
+        record,_,_=verify_delivery(got.stdout,pins,int(time.time()),verifier)
+    except Exception:
+        print("PNG_LOCAL_GRANT_VERIFICATION_HELD",flush=True)
+        return 2
     if not a.activate_once:
         print("PNG_GRANT_DELIVERY_VERIFIED_NO_WRITE EXPIRES="+str(record["expires_at"]))
         return 0
