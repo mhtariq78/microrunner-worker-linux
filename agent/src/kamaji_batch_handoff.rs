@@ -15,6 +15,7 @@ use std::{io::Read,path::Path,time::Duration};
 const CLAIM: &str = "/worker/v1/podman-customer/claim";
 const COMPLETE: &str = "/worker/v1/podman-customer/complete";
 const READY_DOMAIN: &[u8] = b"microrunner-podman-customer-readiness-v1\0";
+const READY_DOMAIN_V2: &[u8] = b"microrunner-podman-customer-readiness-v2\0";
 const OUTPUT_DOMAIN: &[u8] = b"microrunner-podman-customer-output-v1\0";
 const CLAIM_LIMIT: usize = 5_340_000;
 const OUTPUT_LIMIT: usize = 4_000_000;
@@ -41,6 +42,18 @@ fn poll_envelope(key:&Ed25519KeyPair,worker:&str,build:&str,issued:u64,nonce:&st
     let signature=hex(key.sign(&[READY_DOMAIN,facts.as_bytes()].concat()).as_ref());
     Ok(json!({"schema":1,"build_sha256":build,
         "readiness":URL_SAFE_NO_PAD.encode(json!([issued,nonce,signature]).to_string())}).to_string().into_bytes())
+}
+
+fn poll_envelope_v2(key:&Ed25519KeyPair,worker:&str,build:&str,issued:u64,nonce:&str,grant:&str,active:u32)->HandoffResult<Vec<u8>>{
+    if !lower_hex(worker,32)||!lower_hex(build,64)||!lower_hex(nonce,32)||!lower_hex(grant,64)
+        ||nonce.bytes().all(|c|c==b'0')||issued==0||&sha(key.public_key().as_ref())[..32]!=worker{
+        return Err(Outcome::AdmissionLost)
+    }
+    let mask=format!("{active:08x}");
+    let facts=json!([worker,build,issued,nonce,grant,mask]).to_string();
+    let signature=hex(key.sign(&[READY_DOMAIN_V2,facts.as_bytes()].concat()).as_ref());
+    Ok(json!({"schema":2,"build_sha256":build,
+        "readiness":URL_SAFE_NO_PAD.encode(json!([issued,nonce,mask,signature]).to_string())}).to_string().into_bytes())
 }
 
 fn output_proof(key:&Ed25519KeyPair,c:&Verified,output:&[u8])->String {
@@ -134,7 +147,7 @@ impl Exchange for HttpsExchange {
 
 pub(crate) struct WorkerBatch<'a> {
     pub worker:&'a str, pub build:&'a str, pub key:&'a Ed25519KeyPair, pub kamaji_key:&'a [u8;32],
-    pub grant_binding:Option<&'a str>, pub reservation_dir:&'a Path, pub scopes:&'a [Scope<'a>],
+    pub release_set:bool, pub grant_binding:Option<&'a str>, pub reservation_dir:&'a Path, pub scopes:&'a [Scope<'a>],
 }
 
 fn is_allowed(i:&Inputs<'_>, worker:&str, build:&str, scope:&Scope<'_>, at:u64)->bool {
@@ -147,24 +160,40 @@ pub(crate) fn serve_once(w:&WorkerBatch<'_>, admission:&impl BatchAdmission, ser
                          renderer:&mut impl BatchRenderer, clock:impl Fn()->HandoffResult<u64>)->HandoffResult<Outcome> {
     if w.key.public_key().as_ref()==w.kamaji_key {return Err(Outcome::AdmissionLost)}
     let at=clock()?;
+    if w.release_set && (w.scopes.is_empty()||w.scopes.len()>32||w.grant_binding.is_none()){
+        return Err(Outcome::AdmissionLost)
+    }
     let mut active=Vec::new();
-    for s in w.scopes {
+    let mut mask=0u32;
+    for (index,s) in w.scopes.iter().enumerate() {
         if let Some(i)=admission.evidence(s,at) {
             if is_allowed(&i,w.worker,w.build,s,at) && decide(i)==Decision::AllowReleased {
                 active.push(Scope{service:s.service,variant:s.variant,manifest_sha256:s.manifest_sha256,release_sha256:s.release_sha256});
+                if w.release_set {mask|=1u32<<index;}
             }
         }
     }
-    if active.is_empty(){return Ok(Outcome::NoEligibleServices)}
+    if active.is_empty()&&!w.release_set{return Ok(Outcome::NoEligibleServices)}
     if active.len()>64 {return Err(Outcome::AdmissionLost)}
     let mut seed=[0u8;16];
     SystemRandom::new().fill(&mut seed).map_err(|_|Outcome::Transport)?;
     let nonce=hex(&seed);
-    let raw=server.claim(poll_envelope(w.key,w.worker,w.build,at,&nonce,w.grant_binding)?)?;
+    let envelope=if w.release_set{
+        poll_envelope_v2(w.key,w.worker,w.build,at,&nonce,w.grant_binding.ok_or(Outcome::AdmissionLost)?,mask)?
+    }else{poll_envelope(w.key,w.worker,w.build,at,&nonce,w.grant_binding)?};
+    let raw=server.claim(envelope)?;
     let after=clock()?;
+    if active.is_empty(){
+        // A V2 zero-mask poll actively withdraws every service. Only an
+        // explicitly empty, closed response is valid in this state.
+        #[derive(Deserialize)] #[serde(deny_unknown_fields)]
+        struct EmptyReply {schema:u8,job:serde_json::Value}
+        let r:EmptyReply=serde_json::from_slice(&raw).map_err(|_|Outcome::BadClaim)?;
+        return if r.schema==1 && r.job.is_null(){Ok(Outcome::NoEligibleServices)}else{Err(Outcome::BadClaim)}
+    }
     let ctx=Context{worker:w.worker,build:w.build,nonce:&nonce,current_unix_seconds:after,
         kamaji_public_key:w.kamaji_key,scopes:&active};
-    let Some(claim)=podman_claim::verify(&raw,&ctx).map_err(|_|Outcome::BadClaim)? else {return Ok(Outcome::Idle)};
+    let Some(claim)=podman_claim::verify(&raw,&ctx).map_err(|_|Outcome::BadClaim)? else {return Ok(if active.is_empty(){Outcome::NoEligibleServices}else{Outcome::Idle})};
     let s=Scope{service:&claim.service,variant:&claim.variant,manifest_sha256:&claim.manifest_sha256,release_sha256:&claim.release_sha256};
     let i=admission.evidence(&s,after).ok_or(Outcome::AdmissionLost)?;
     if !is_allowed(&i,w.worker,w.build,&s,after) {return Err(Outcome::AdmissionLost)}
@@ -223,6 +252,63 @@ mod tests {
         let bytes=[READY_DOMAIN,json!([who,build,101,nonce]).to_string().as_bytes()].concat();
         UnparsedPublicKey::new(&ED25519,k.public_key().as_ref()).verify(&bytes,&sig).unwrap();
         assert_eq!(poll_envelope(&k,&"c".repeat(32),&build,101,&nonce,None),Err(Outcome::AdmissionLost));
+    }
+    #[test]
+    fn v2_scope_mask_is_canonical_and_cryptographically_bound(){
+        let k=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let k=Ed25519KeyPair::from_pkcs8(k.as_ref()).unwrap();
+        let who=&sha(k.public_key().as_ref())[..32];
+        let build="a".repeat(64);let nonce="b".repeat(32);let grant="c".repeat(64);
+        for (mask,expected) in [(0,"00000000"),(2,"00000002"),(u32::MAX,"ffffffff")]{
+            let p=poll_envelope_v2(&k,who,&build,101,&nonce,&grant,mask).unwrap();
+            let v:serde_json::Value=serde_json::from_slice(&p).unwrap();
+            assert_eq!(v["schema"],2);
+            let r=URL_SAFE_NO_PAD.decode(v["readiness"].as_str().unwrap()).unwrap();
+            let r:serde_json::Value=serde_json::from_slice(&r).unwrap();
+            assert_eq!(r[2],expected);
+            let sig=r[3].as_str().unwrap();
+            let sig=(0..128).step_by(2).map(|i|u8::from_str_radix(&sig[i..i+2],16).unwrap()).collect::<Vec<_>>();
+            let bytes=[READY_DOMAIN_V2,json!([who,build,101,nonce,grant,expected]).to_string().as_bytes()].concat();
+            UnparsedPublicKey::new(&ED25519,k.public_key().as_ref()).verify(&bytes,&sig).unwrap();
+            let altered=[READY_DOMAIN_V2,json!([who,build,101,nonce,grant,"00000001"]).to_string().as_bytes()].concat();
+            assert!(UnparsedPublicKey::new(&ED25519,k.public_key().as_ref()).verify(&altered,&sig).is_err());
+        }
+    }
+    #[test]
+    fn zero_mask_still_polls_but_never_accepts_a_job(){
+        use std::cell::Cell;
+        struct NoneReady;
+        impl BatchAdmission for NoneReady{
+            fn evidence(&self,_:&Scope<'_>,_:u64)->Option<Inputs<'_>>{None}
+        }
+        struct NoRender;
+        impl BatchRenderer for NoRender{
+            fn render(&mut self,_:&Verified)->HandoffResult<Vec<u8>>{panic!("zero scope must not render")}
+        }
+        struct Peer{polls:Cell<u32>,invalid:bool}
+        impl Exchange for Peer{
+            fn claim(&self,raw:Vec<u8>)->HandoffResult<Vec<u8>>{
+                let p:serde_json::Value=serde_json::from_slice(&raw).unwrap();
+                assert_eq!(p["schema"],2);
+                let r:serde_json::Value=serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p["readiness"].as_str().unwrap()).unwrap()).unwrap();
+                assert_eq!(r[2],"00000000");
+                self.polls.set(self.polls.get()+1);
+                Ok(if self.invalid{b"{\"schema\":1,\"job\":{}}".to_vec()}else{b"{\"schema\":1,\"job\":null}".to_vec()})
+            }
+            fn complete(&self,_:&Verified,_:&str,_:&[u8])->HandoffResult<Vec<u8>>{panic!("zero scope cannot complete")}
+        }
+        let key=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key=Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+        let server=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let server=Ed25519KeyPair::from_pkcs8(server.as_ref()).unwrap();
+        let worker=&sha(key.public_key().as_ref())[..32];let build="a".repeat(64);let grant="b".repeat(64);let manifest="c".repeat(64);let release="d".repeat(64);
+        let scopes=[Scope{service:"image-reducer",variant:"png",manifest_sha256:&manifest,release_sha256:&release}];
+        let w=WorkerBatch{worker,release_set:true,grant_binding:Some(&grant),build:&build,key:&key,kamaji_key:server.public_key().as_ref().try_into().unwrap(),reservation_dir:Path::new("/unused"),scopes:&scopes};
+        let peer=Peer{polls:Cell::new(0),invalid:false};
+        assert_eq!(serve_once(&w,&NoneReady,&peer,&mut NoRender,||Ok(101)),Ok(Outcome::NoEligibleServices));
+        assert_eq!(peer.polls.get(),1);
+        let bad=Peer{polls:Cell::new(0),invalid:true};
+        assert_eq!(serve_once(&w,&NoneReady,&bad,&mut NoRender,||Ok(101)),Err(Outcome::BadClaim));
     }
     #[test]
     fn exact_hash_and_closed_receipt_are_required() {
@@ -295,7 +381,7 @@ mod tests {
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let scopes=[Scope{service:"image-reducer",variant:"png",manifest_sha256:&manifest,release_sha256:&release},
             Scope{service:lane.service,variant:lane.variant,manifest_sha256:&manifest,release_sha256:&release}];
-        let w=WorkerBatch{worker,grant_binding:None,build:&build,key:&worker_key,kamaji_key:controller.public_key().as_ref().try_into().unwrap(),
+        let w=WorkerBatch{worker,release_set:false,grant_binding:None,build:&build,key:&worker_key,kamaji_key:controller.public_key().as_ref().try_into().unwrap(),
             reservation_dir:&dir,scopes:&scopes};
         let peer=LocalPeer{lane,key:&controller,completes:Cell::new(0)};
         let a=Admission{lane,calls:Cell::new(0)};

@@ -1,5 +1,5 @@
 //! Root-owned release grants for the real batch service; default off.
-use crate::{artifact_podman::QualifiedOci,kamaji_batch_handoff::{self as handoff,BatchAdmission,HttpsExchange,Outcome,WorkerBatch},
+use crate::{batch_release_manifest as release_v2,artifact_podman::QualifiedOci,kamaji_batch_handoff::{self as handoff,BatchAdmission,HttpsExchange,Outcome,WorkerBatch},
     podman_claim::Scope,rootless_batch_renderer::{RootlessArtifactEngine,live_recipe_available},runtime_admission::{AdmissionMode,Evidence,Inputs,Lane},service_catalog};
 use ring::{digest,signature::{self,Ed25519KeyPair,KeyPair}};
 use serde::Deserialize;
@@ -14,6 +14,26 @@ const QUAL:&[u8]=b"microrunner-worker-batch-qualification-v1\0";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Trust {schema:u8,worker:String,build:String,kamaji:String,operator:String,qualifier:String,grants:Vec<String>}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustV2 {schema:u8,worker:String,build:String,kamaji:String,operator:String,qualifier:String,approved_scopes:Vec<release_v2::Scope>}
+enum TrustProfile { Pilot(Trust), Release(TrustV2) }
+impl TrustProfile {
+    fn parse(raw:&[u8])->io::Result<Self> {
+        let schema=serde_json::from_slice::<serde_json::Value>(raw).ok().and_then(|v|v["schema"].as_u64());
+        match schema {
+            Some(1)=>serde_json::from_slice(raw).map(Self::Pilot).map_err(|_|err("Invalid worker trust settings")),
+            Some(2)=>serde_json::from_slice(raw).map(Self::Release).map_err(|_|err("Invalid release trust settings")),
+            _=>Err(err("Unknown trust profile schema"))
+        }
+    }
+    fn identity(&self)->(&str,&str,&str,&str,&str) {
+        match self {
+            Self::Pilot(t)=>(&t.worker,&t.build,&t.kamaji,&t.operator,&t.qualifier),
+            Self::Release(t)=>(&t.worker,&t.build,&t.kamaji,&t.operator,&t.qualifier),
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Enrollment{worker_id:String,credential:String}
@@ -93,14 +113,14 @@ impl Authority<'_>{
 }
 impl BatchAdmission for Authority<'_>{
     fn evidence(&self,s:&Scope<'_>,at:u64)->Option<Inputs<'_>>{
-        if sha(&read(Path::new(SETTINGS),0,false,8192).ok()?)!=self.trust_sha{return None}
+        if sha(&read(Path::new(SETTINGS),0,false,32768).ok()?)!=self.trust_sha{return None}
         let mut set=self.grants.iter().filter(|g|{
             let r=&g.record;
             (r.service.as_str(),r.variant.as_str(),r.manifest.as_str(),r.release.as_str())==
                 (s.service,s.variant,s.manifest_sha256,s.release_sha256)
         });
         let g=set.next()?;
-        if set.next().is_some()||sha(&read(&g.path,0,false,8192).ok()?)!=g.digest{return None}
+        if set.next().is_some()||sha(&read(&g.path,0,false,release_v2::MAX_ENVELOPE as u64).ok()?)!=g.digest{return None}
         let r=&g.record;
         let lane=Lane{service:&r.service,variant:&r.variant,worker:&r.worker,build:&r.build,runtime_manifest:&r.manifest,release:&r.release};
         let e=Evidence{lane,valid_from:r.valid_from,expires_at:r.expires_at,mode:AdmissionMode::Released};
@@ -123,15 +143,41 @@ fn executable_digest()->io::Result<String>{
 }
 fn hex_digest(b:&[u8])->String{b.iter().map(|c|format!("{c:02x}")).collect()}
 
+fn permitted_catalog(catalog:&std::collections::BTreeMap<String,service_catalog::Service>,r:&GrantRecord)->bool {
+    catalog.get(&r.service).is_some_and(|x|x.owner==service_catalog::Owner::Batch&&!x.parked)
+    || (r.service=="data-analytics" && r.variant=="closed-collection-summary-v1"
+            && catalog.get(&r.service).is_some_and(|x|!x.parked))
+}
+
+fn normalized_release(t:&TrustV2,blob:&[u8],path:PathBuf,operator:&[u8;32],qualifier:&[u8;32],
+                      worker_public:&[u8;32],server:&[u8;32],now:u64)->io::Result<Vec<Grant>>{
+    if t.schema!=2 {return Err(err("Invalid release trust schema"))}
+    let ctx=release_v2::Context{worker:&t.worker,build:&t.build,operator,qualifier,worker_public,
+        kamaji_public:server,approved:&t.approved_scopes,now};
+    let r=release_v2::verify(blob,&ctx).map_err(err)?;
+    if r.scopes!=t.approved_scopes{return Err(err("Release set differs from local approved set"))}
+    if r.worker!=t.worker || r.build!=t.build || r.valid_from>now || r.expires_at<=now {
+        return Err(err("Release identity or validity changed"))
+    }
+    let blob_digest=sha(blob);
+    Ok(r.scopes.into_iter().map(|s|Grant{
+        record:GrantRecord{schema:2,environment:"live".into(),worker:r.worker.clone(),build:r.build.clone(),
+            service:s.service,variant:s.variant,manifest:s.manifest,release:s.release,image:s.image,
+            memory_mib:s.memory_mib,cpu_milli:s.cpu_milli,seconds:s.seconds,valid_from:r.valid_from,expires_at:r.expires_at},
+        path:path.clone(),digest:blob_digest.clone(),binding:r.digest.clone()
+    }).collect())
+}
+
 pub(crate) fn serve()->io::Result<()>{
     let uid=unsafe{libc::geteuid()};
     if uid==0{return Err(err("Run the Debian Worker as its dedicated unprivileged user"))}
-    let raw=read(Path::new(SETTINGS),0,false,8192)?;
-    let t:Trust=serde_json::from_slice(&raw).map_err(|_|err("Invalid worker trust settings"))?;
-    if t.schema!=1||!is_hex(&t.worker,32)||executable_digest()?!=t.build||t.grants.len()>64{
+    let raw=read(Path::new(SETTINGS),0,false,32768)?;
+    let profile=TrustProfile::parse(&raw)?;
+    let (worker,build,kamaji,op,qual)=profile.identity();
+    if !is_hex(worker,32)||executable_digest()?!=build{
         return Err(err("Trust profile does not match this Worker build"))
     }
-    let (server,operator,qualifier)=(pin(&t.kamaji)?,pin(&t.operator)?,pin(&t.qualifier)?);
+    let (server,operator,qualifier)=(pin(kamaji)?,pin(op)?,pin(qual)?);
     if server==operator||server==qualifier||operator==qualifier{return Err(err("Signer roles must be distinct"))}
     let enrolled=Path::new(ENROLLED);
     let identity=Zeroizing::new(read(&enrolled.join("enrollment.json"),uid,true,4096)?);
@@ -139,30 +185,40 @@ pub(crate) fn serve()->io::Result<()>{
     let seed=Zeroizing::new(read(&enrolled.join("canary-ed25519.key"),uid,true,32)?);
     let key=Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_|err("Invalid enrolled key"))?;
     let public=key.public_key().as_ref();
-    if identity.worker_id!=t.worker||&sha(public)[..32]!=t.worker||public==server||public==operator||public==qualifier{
+    if identity.worker_id!=worker||&sha(public)[..32]!=worker||public==server||public==operator||public==qualifier{
         return Err(err("Worker enrollment does not match the trust profile"))
     }
     let (_,catalog)=service_catalog::load().map_err(err)?;
-    // The pilot readiness wire is keyed to one exact grant. Other catalog
-    // services remain independent and are not advertised by this poll.
-    if t.grants.len()!=1{return Err(err("Exactly one signed live pilot grant is required"))}
-    let mut grants=Vec::new();
-    for n in &t.grants{
-        if !word(n){continue}
-        let path=Path::new(GRANTS).join(format!("{n}.json"));
-        let found=read(&path,0,false,8192).and_then(|blob|{
-            let record=validate(&blob,&t,&operator,&qualifier,crate::now()?)?;
-            if !(catalog.get(&record.service).is_some_and(|x|x.owner==service_catalog::Owner::Batch&&!x.parked)
-                 || (record.service=="data-analytics" && record.variant=="closed-collection-summary-v1"
-                     && catalog.get(&record.service).is_some_and(|x|!x.parked))){
-                return Err(err("Not a permitted catalog batch service"));
+    let grants=match &profile {
+        TrustProfile::Pilot(t)=>{
+            if t.schema!=1||t.grants.len()!=1{return Err(err("Exactly one signed live pilot grant is required"))}
+            let mut grants=Vec::new();
+            for n in &t.grants{
+                if !word(n){continue}
+                let path=Path::new(GRANTS).join(format!("{n}.json"));
+                let found=read(&path,0,false,8192).and_then(|blob|{
+                    let record=validate(&blob,t,&operator,&qualifier,crate::now()?)?;
+                    if !permitted_catalog(&catalog,&record){return Err(err("Not a permitted catalog batch service"))}
+                    let signed:Signed=serde_json::from_slice(&blob).map_err(|_|err("Invalid signed grant"))?;
+                    Ok(Grant{record,path,digest:sha(&blob),binding:sha(signed.record.as_bytes())})
+                });
+                match found {Ok(g)=>grants.push(g),Err(_)=>eprintln!("KAMAJI_BATCH_GRANT_HELD {n}")}
             }
-            let signed:Signed=serde_json::from_slice(&blob).map_err(|_|err("Invalid signed grant"))?;
-            Ok(Grant{record,path,digest:sha(&blob),binding:sha(signed.record.as_bytes())})
-        });
-        match found {Ok(g)=>grants.push(g),Err(_)=>eprintln!("KAMAJI_BATCH_GRANT_HELD {n}")}
-    }
+            grants
+        }
+        TrustProfile::Release(t)=>{
+            // Fixed basename and independently pinned root-owned scope list; never
+            // select a path or acquire new signer pins from a network response.
+            let path=Path::new(GRANTS).join("batch-release-v2.json");
+            let blob=read(&path,0,false,release_v2::MAX_ENVELOPE as u64)?;
+            let public:[u8;32]=public.try_into().map_err(|_|err("Invalid enrolled public key"))?;
+            let grants=normalized_release(t,&blob,path,&operator,&qualifier,&public,&server,crate::now()?)?;
+            if grants.iter().any(|g|!permitted_catalog(&catalog,&g.record)){return Err(err("Release includes unsupported catalog batch service"))}
+            grants
+        }
+    };
     if grants.is_empty(){return Err(err("No signed live batch grants"))}
+    if grants.iter().any(|g|g.binding!=grants[0].binding){return Err(err("Mixed manifest poll bindings"))}
     let scopes=grants.iter().map(|g|{let r=&g.record;Scope{service:&r.service,variant:&r.variant,
         manifest_sha256:&r.manifest,release_sha256:&r.release}}).collect::<Vec<_>>();
     let recipes=grants.iter().map(|g|{let r=&g.record;QualifiedOci{service:&r.service,variant:&r.variant,
@@ -173,7 +229,7 @@ pub(crate) fn serve()->io::Result<()>{
     let mut renderer=RootlessArtifactEngine{recipes:&recipes,home:"/var/lib/microrunner-batch-home".into(),permit_current:&fresh};
     let exchange=HttpsExchange::new("https://67.227.96.2",Zeroizing::new(identity.credential))
         .map_err(|_|err("Invalid Kamaji HTTPS settings"))?;
-    let w=WorkerBatch{grant_binding:Some(&grants[0].binding),worker:&t.worker,build:&t.build,key:&key,kamaji_key:&server,
+    let w=WorkerBatch{release_set:matches!(&profile,TrustProfile::Release(_)),grant_binding:Some(&grants[0].binding),worker,build,key:&key,kamaji_key:&server,
         reservation_dir:Path::new("/var/lib/microrunner-batch-custody"),scopes:&scopes};
     let mut last=None;
     handoff::supervise(&w,&a,&exchange,&mut renderer,||crate::now().map_err(|_|Outcome::AdmissionLost),||false,
@@ -189,6 +245,22 @@ mod tests {
     fn pair()->Ed25519KeyPair{
         let p=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Ed25519KeyPair::from_pkcs8(p.as_ref()).unwrap()
+    }
+    #[test]
+    fn v2_normalizes_two_recipes_under_one_shared_binding_and_requires_closed_scope_set(){
+        let f:serde_json::Value=serde_json::from_str(include_str!("batch_release_manifest_fixture.json")).unwrap();
+        let mut t:TrustV2=serde_json::from_value(json!({"schema":2,"worker":f["worker"],"build":f["build"],
+            "kamaji":f["kamaji_public"],"operator":f["operator"],"qualifier":f["qualifier"],"approved_scopes":f["allowed"]})).unwrap();
+        let op=pin(&t.operator).unwrap();let q=pin(&t.qualifier).unwrap();
+        let w=pin(f["worker_public"].as_str().unwrap()).unwrap();let k=pin(&t.kamaji).unwrap();
+        let raw=f["envelope"].as_str().unwrap().as_bytes();
+        let path=PathBuf::from("/etc/microrunner/worker-batch-grants/batch-release-v2.json");
+        let grants=normalized_release(&t,raw,path.clone(),&op,&q,&w,&k,1010).unwrap();
+        assert_eq!(grants.len(),2);
+        assert!(grants.iter().all(|g|g.binding==f["digest"].as_str().unwrap()&&g.path==path&&g.digest==sha(raw)));
+        assert!(grants.iter().any(|g|g.record.service=="word-to-pdf"));
+        t.approved_scopes.pop();
+        assert!(normalized_release(&t,raw,path,&op,&q,&w,&k,1010).is_err());
     }
     #[test]
     fn live_approval_needs_two_independent_signatures_and_the_exact_environment() {

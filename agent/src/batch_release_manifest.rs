@@ -12,7 +12,7 @@ const QUAL:&[u8]=b"microrunner-worker-batch-release-qualification-v2\0";
 const MAX_WINDOW:u64=7*24*60*60;
 const MAX_SCOPES:usize=32;
 const MAX_RECORD:usize=24576;
-const MAX_ENVELOPE:usize=32768;
+pub(crate) const MAX_ENVELOPE:usize=32768;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
