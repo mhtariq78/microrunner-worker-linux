@@ -101,6 +101,56 @@ class Test(unittest.TestCase):
                 sut.fixed_post(net,"/worker/v1/hostable/save",{},200,OLD["credential"])
             self.assertEqual(factory.call_count,1)
 
+    def test_native_png_save_wire_requires_exact_revision_selection_and_auth(self):
+        from types import SimpleNamespace
+        net=SimpleNamespace(origin="example.test",port=443,ssl=object())
+        payload={"revision":4,"enabled":[],"podman_enabled":["image-reducer"]}
+        with patch.object(sut.http.client,"HTTPSConnection") as factory:
+            conn=factory.return_value
+            response=conn.getresponse.return_value
+            response.status=200
+            response.getheader.return_value="application/json"
+            response.read.return_value=b'{"revision":5,"services":[]}'
+            sut.fixed_post(net,"/worker/v1/hostable/save",payload,200,OLD["credential"])
+            self.assertEqual(conn.request.call_args.kwargs["headers"]["X-MicroRunner-Agreement"],"4")
+            self.assertEqual(conn.request.call_args.kwargs["headers"]["Authorization"],"Bearer "+OLD["credential"])
+            self.assertEqual(json.loads(conn.request.call_args.kwargs["body"]),payload)
+            with self.assertRaises(sut.Refused):sut.fixed_post(net,"/worker/v1/hostable/save",{**payload,"enabled":["image-reducer"]},200,OLD["credential"])
+            with self.assertRaises(sut.Refused):sut.fixed_post(net,"/worker/v1/hostable/save",payload,200,"bad")
+            response.status=409
+            with self.assertRaises(sut.Refused) as error:sut.fixed_post(net,"/worker/v1/hostable/save",payload,200,OLD["credential"])
+            self.assertEqual(error.exception.state,"agreement_conflict")
+
+    @patch.object(sut,"PNG_PILOT_WORKER",ID)
+    def test_explicit_png_opt_in_preserves_other_service_and_revision(self):
+        def catalog(revision, png, eligible):
+            return {"revision":revision,"services":[
+                {"id":"image-reducer","label":"Image Reducer","reason":""},
+                {"id":"word-to-pdf","label":"Word to PDF","reason":""}],
+                "podman_agreements":[{"service":"image-reducer","runtime":"linux-podman","opted_in":png,"selectable":eligible,"reason":""},
+                    {"service":"word-to-pdf","runtime":"linux-podman","opted_in":True,"selectable":False,"reason":"held"}]}
+        request={"action":"agreement-save","service":"image-reducer","opt_in":True,"revision":4}
+        with patch.object(sut,"fixed_post",side_effect=[catalog(4,False,True),catalog(5,True,True)]) as http:
+            reply=sut.process(self.net,self.d,request,lambda:self.clock)
+            self.assertEqual(reply["agreements"]["revision"],5)
+            self.assertEqual(http.call_args.args[1:],("/worker/v1/hostable/save",{"revision":4,"enabled":[],"podman_enabled":["image-reducer","word-to-pdf"]},200,OLD["credential"]))
+            self.assertNotIn("credential",json.dumps(reply))
+            self.assertEqual(self.d.session(),OLD)
+        with patch.object(sut,"fixed_post",return_value=catalog(4,False,False)) as http:
+            with self.assertRaises(sut.Refused):sut.process(self.net,self.d,request,lambda:self.clock)
+            self.assertEqual(http.call_count,1)
+        with patch.object(sut,"fixed_post",return_value=catalog(5,True,True)) as http:
+            with self.assertRaises(sut.Refused):sut.process(self.net,self.d,request,lambda:self.clock)
+            self.assertEqual(http.call_count,1)
+        with patch.object(sut,"fixed_post",side_effect=[catalog(5,True,False),catalog(6,False,False)]) as http:
+            result=sut.process(self.net,self.d,{**request,"revision":5,"opt_in":False},lambda:self.clock)
+            self.assertEqual(result["agreements"]["revision"],6)
+            self.assertEqual(http.call_args.args[2]["podman_enabled"],["word-to-pdf"])
+        with patch.object(sut,"fixed_post") as http:
+            for bad in ({**request,"service":"word-to-pdf"},{**request,"opt_in":1},{**request,"revision":True},{**request,"extra":True}):
+                with self.assertRaises(sut.Refused):sut.process(self.net,self.d,bad,lambda:self.clock)
+            http.assert_not_called()
+
     def test_same_key_relinked_after_approval_only(self):
         self.start()
         self.start()

@@ -17,8 +17,10 @@ MAX = 2048
 PENDING = "kamaji-ui-enrollment.json"
 MAX_AGE = 600
 APPROVAL_AGE = 48 * 3600
+PNG_PILOT_WORKER = "0bc2bfc750b3b857d130a51e66597a65"
 REQUEST_FIELDS = {"status": {"action"}, "request": {"action", "email"},
-                  "verify": {"action", "code"}, "approval": {"action"}, "lease": {"action", "lease"}, "agreements": {"action"}}
+                  "verify": {"action", "code"}, "approval": {"action"}, "lease": {"action", "lease"}, "agreements": {"action"},
+                  "agreement-save": {"action", "service", "opt_in", "revision"}}
 CONFIGS = {
     "preview": ("/opt/mr-vps-preview/debian-kamaji-link-canary.py", "/var/lib/mr-vps-preview", "mr-vps-preview"),
     "standard": ("/usr/libexec/microrunner/debian-kamaji-link-canary.py", "/var/lib/microrunner/production-enrollment", "microrunner-worker"),
@@ -59,6 +61,10 @@ def validate(req):
     fields = REQUEST_FIELDS.get(req["action"])
     if set(req) != fields and not (req["action"] == "request" and set(req) in (fields | {"profile"}, fields | {"profile", "requested_lease"})):
         raise Refused("invalid_request")
+    if req["action"] == "agreement-save":
+        if (req["service"] != "image-reducer" or type(req["opt_in"]) is not bool
+                or type(req["revision"]) is not int or not 0 <= req["revision"] < 2**53-1):
+            raise Refused("invalid_agreement_selection")
     if "lease" in req and req["lease"] != {"action":"status"}:
         lease_terms(req["lease"], managed=True)
     if "email" in req and (not isinstance(req["email"], str) or len(req["email"]) > 254):
@@ -122,7 +128,7 @@ def profile_request(key, email, now, net, profile, requested):
 
 def fixed_post(net, route, payload, wanted, auth=None, proof=None):
     if route not in {"/worker/v1/operator-enrollment/request", "/worker/v1/operator-enrollment/request-profile-lease",
-                     "/worker/v1/enrollment-lease", "/worker/v1/hostable/status"}:
+                     "/worker/v1/enrollment-lease", "/worker/v1/hostable/status", "/worker/v1/hostable/save"}:
         raise Refused("invalid_request")
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(body) > (256 if proof else 3000):
@@ -133,6 +139,17 @@ def fixed_post(net, route, payload, wanted, auth=None, proof=None):
             raise Refused("invalid_request")
         header["X-MicroRunner-Agreement"] = "4"
         header["Authorization"] = "Bearer " + auth
+    if route.endswith("/hostable/save"):
+        if (type(payload) is not dict or set(payload)!={"revision","enabled","podman_enabled"}
+                or type(payload["revision"]) is not int or not 0<=payload["revision"]<2**53-1
+                or payload["enabled"]!=[] or type(payload["podman_enabled"]) is not list
+                or len(payload["podman_enabled"])>32
+                or any(type(s) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,39}",s) is None for s in payload["podman_enabled"])
+                or len(set(payload["podman_enabled"]))!=len(payload["podman_enabled"])
+                or proof or type(auth) is not str or re.fullmatch(r"[A-Za-z0-9_-]{43}",auth) is None):
+            raise Refused("invalid_request")
+        header["X-MicroRunner-Agreement"]="4"
+        header["Authorization"]="Bearer "+auth
     if proof:
         header["Authorization"] = "Bearer " + auth
         header["X-MicroRunner-Worker-Renewal"] = proof
@@ -145,11 +162,13 @@ def fixed_post(net, route, payload, wanted, auth=None, proof=None):
                 raise Refused("lease_unavailable")
             if reply.status == 409:
                 raise Refused("lease_conflict")
+        if route.endswith("/hostable/save") and reply.status == 409:
+            raise Refused("agreement_conflict")
         if reply.status == 429:
             raise Refused("rate_limited")
         if reply.status != wanted or reply.getheader("Content-Type","").split(";")[0].strip() != "application/json":
             raise Refused("service_unavailable")
-        limit = 32768 if route.endswith("/hostable/status") else 4096
+        limit = 32768 if route.endswith(("/hostable/status","/hostable/save")) else 4096
         raw = reply.read(limit + 1)
         if len(raw) > limit:
             raise Refused("service_unavailable")
@@ -175,6 +194,10 @@ def agreement_snapshot(api, old):
     if type(token) is not str or re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is None:
         raise Refused("agreements_unavailable")
     data = fixed_post(api["HTTPS"](), "/worker/v1/hostable/status", {}, 200, token)
+    return parse_agreements(data)
+
+
+def parse_agreements(data):
     rev, catalog = data.get("revision"), data.get("services")
     if type(rev) is not int or not 0 <= rev <= 2**53-1 or type(catalog) is not list or len(catalog) > 32:
         raise Refused("agreements_unavailable")
@@ -220,6 +243,35 @@ def agreement_snapshot(api, old):
     if len(result) > 48:
         raise Refused("agreements_unavailable")
     return {"revision": rev, "rows": result}
+
+
+def agreement_change(api,old,request):
+    # Local mr-admin only; explicitly change the one reviewed PNG pilot service.
+    # Preserve every other saved selection and never synthesize qualification.
+    current=agreement_snapshot(api,old)
+    if current["revision"]!=request["revision"]:
+        raise Refused("agreement_conflict")
+    service=request["service"]
+    rows={r["id"]:r for r in current["rows"]}
+    row=rows.get(service)
+    if row is None:
+        raise Refused("agreement_unavailable")
+    want=request["opt_in"]
+    if row["agreed"] is want:
+        return current
+    if want and row["eligible"] is not True:
+        raise Refused("agreement_not_qualified")
+    selected={r["id"] for r in current["rows"] if r["agreed"] is True}
+    if want:selected.add(service)
+    else:selected.discard(service)
+    payload={"revision":current["revision"],"enabled":[],"podman_enabled":sorted(selected)}
+    token=old["credential"]
+    reply=parse_agreements(fixed_post(api["HTTPS"](),"/worker/v1/hostable/save",payload,200,token))
+    actual={r["id"] for r in reply["rows"] if r["agreed"] is True}
+    if reply["revision"]!=current["revision"]+1 or actual!=selected:
+        # The server may have committed a change; do not retry automatically.
+        raise Refused("agreement_result_unverified")
+    return reply
 
 
 def lease_request(api, old, key, command, stamp):
@@ -310,6 +362,11 @@ def process(api, d, req, clock=lambda: int(time.time())):
 
         if action == "agreements":
             return {**response("agreements_view", ident, relink), "agreements": agreement_snapshot(api, old)}
+
+        if action == "agreement-save":
+            if ident != PNG_PILOT_WORKER:
+                raise Refused("agreement_wrong_worker")
+            return {**response("agreements_view",ident,relink),"agreements":agreement_change(api,old,req)}
 
         if action == "lease":
             return {**response("lease_view", ident, relink), "lease": lease_request(api, old, key, req["lease"], now)}

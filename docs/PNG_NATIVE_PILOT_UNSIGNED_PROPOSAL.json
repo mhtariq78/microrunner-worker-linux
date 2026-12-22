@@ -1,0 +1,23 @@
+{
+  "authorization": false,
+  "native_proof": "native rootless smoke observed Dec 22 12:06 PKT; authorization absent",
+  "note": "Unsigned proposal, not a live policy or qualification",
+  "observed_worker": "0bc2bfc750b3b857d130a51e66597a65",
+  "release_record": {
+    "archive": "6db8b7d3aa6f91c4fd9c342130854a55d805304f9cc9ece40b6e9efe47536a04",
+    "build": "4196e86ea3ef726fa40d41f4688d44bc7d34fd8a396c7d16a42c2a1f25cf353a",
+    "contract": "sandboxed-decoder-v1",
+    "cpu_milli": 1000,
+    "fixture_input_sha256": "a423f48ecf1ca5174a6eb12eecf0a3d1bcc1d9958e02d1b18fe7df24516ec254",
+    "fixture_output_sha256": "471ed578b8ce71b299021b1b5aaf76263c1426e50f116428fcc902b66daf22d3",
+    "image": "sha256:9bd4ce77401f225d48451800898109602086cbce57258f6d62a04c326fe65730",
+    "manifest": "8bcf1b2abb6c7df1747c5a8a6bde40d0b8d7e3a8b962a02d8d0051af79cc0f5a",
+    "memory_mib": 128,
+    "recipe": "--decode",
+    "seconds": 20,
+    "service": "image-reducer",
+    "variant": "still-image-to-png-v1"
+  },
+  "release_sha256": "9ddf4bbba5262538eb71b10cec3f72d834a1a77ac4f3cba4d6004456efc0df66",
+  "schema": 1
+}
