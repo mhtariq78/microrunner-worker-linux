@@ -5,6 +5,7 @@ mod lab_supervision;
 mod podman_claim;
 mod kamaji_batch_handoff;
 mod live_batch_worker;
+#[cfg(test)] mod batch_release_manifest;
 mod service_catalog;
 mod routed_session;
 mod session_handoff;
