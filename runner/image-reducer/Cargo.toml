@@ -1,0 +1,9 @@
+[package]
+name = "microrunner-image-reducer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+libc = "=0.2.191"

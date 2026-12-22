@@ -1,0 +1,18 @@
+[Unit]
+Description=MicroRunner Debian Kamaji batch worker
+After=network-online.target microrunner-debian-control.service
+Wants=network-online.target
+ConditionPathExists=/etc/microrunner/worker-batch-trust.json
+
+[Service]
+Type=simple
+User=mr-vps-preview
+ExecStart=/opt/microrunner/debian-release/bin/microrunner-debian-worker serve-admitted-batch
+Restart=on-failure
+RestartSec=10
+UMask=0077
+StateDirectory=microrunner-batch-home microrunner-batch-custody
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,410 @@
+{
+  "bootstrap_only": true,
+  "catalog_source": {
+    "path": "apps/customer-portal-v3/customer-assets/index-d60f59196ac4e054.js",
+    "sha256": "d60f59196ac4e0540d7ab7e313f7c64bf699c50416e14c25af8ee1f3843a5be8"
+  },
+  "commit": "7f87ef1ff8d6e87c45f6b9f38496c13d6b9a89a3",
+  "entries": [
+    {
+      "evidence": "separate-offline-signed-lab",
+      "id": "word-to-pdf",
+      "placement": "podman-batch-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-customer-live/converter/worker.py"
+      ],
+      "tag": "PDF",
+      "title": "Word to PDF",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "envelopes",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-envelope/envelope_server.py"
+      ],
+      "tag": "SIGN",
+      "title": "Signing envelopes",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "fixture-only",
+      "id": "synthetic-render",
+      "placement": "podman-batch-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "src/lib.rs",
+        "fixtures/synthetic.pdf",
+        "fixtures/render.typ"
+      ],
+      "tag": "LAB",
+      "title": "Synthetic Render",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "offline-signed-lab",
+      "id": "image-reducer",
+      "placement": "podman-batch-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/image_reduce.py",
+        "deploy/vps-current/taskrunner-access/native_collections_adapter.py"
+      ],
+      "tag": "IMAGE",
+      "title": "Image Reducer",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "form-collector",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/collections_server.py"
+      ],
+      "tag": "FORM",
+      "title": "Form Collector",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "survey",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/collections_server.py"
+      ],
+      "tag": "SURVEY",
+      "title": "Survey",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "voting",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/collections_server.py"
+      ],
+      "tag": "VOTE",
+      "title": "Voting",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "secret-ballot",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/secret_ballot.py",
+        "deploy/vps-live/taskrunner-collections/collections_server.py"
+      ],
+      "tag": "VOTE",
+      "title": "Secret Ballot",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "data-analytics",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/collection_analytics.py",
+        "deploy/vps-live/taskrunner-collections/collections_server.py"
+      ],
+      "tag": "DATA",
+      "title": "Analytics & Visualisation",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "text-chat",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "TXT",
+      "title": "Text Chat",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "voice-call",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "VOICE",
+      "title": "Voice Call",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "video-call",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "VIDEO",
+      "title": "Video Call",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "multimedia-messaging",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "MEDIA",
+      "title": "Multimedia Messaging",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "one-to-one-meetup",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "MEET",
+      "title": "One-to-One Meetup",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "group-text-chat",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "TXT",
+      "title": "Group Text Chat",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "group-multimedia-chat",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "MEDIA",
+      "title": "Group Multimedia Chat",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "group-voice-call",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "VOICE",
+      "title": "Group Voice Call",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "group-video-call",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "VIDEO",
+      "title": "Group Video Call",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "group-meetup",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "MEET",
+      "title": "Group Meetup",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "screen-share",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "SCREEN",
+      "title": "Screen Share",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "lab-family-only",
+      "id": "whiteboard",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_media_worker.py",
+        "deploy/vps-current/taskrunner-access/podman_session_routes.py"
+      ],
+      "tag": "BOARD",
+      "title": "Whiteboard",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "webhook-inbox",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/manage_public.py"
+      ],
+      "tag": "code",
+      "title": "Webhook Inbox",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "maintenance-status",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/maintenance_status.py"
+      ],
+      "tag": "book",
+      "title": "Maintenance Status Page",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "server-owned",
+      "id": "register-a-worker",
+      "placement": "kamaji-control",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/worker_enrollment.py"
+      ],
+      "tag": "code",
+      "title": "Register a Worker",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "not-podman",
+      "id": "hosted-tiny-linux-v2",
+      "placement": "virtualization-only",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/vps-current/taskrunner-access/mr_tiny_public_gateway.py"
+      ],
+      "tag": "code",
+      "title": "Tiny Linux VM",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "no-released-recipe",
+      "id": "planned-docker-labs",
+      "placement": "planned",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [],
+      "tag": "code",
+      "title": "Docker Learning Labs",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "private-signed-placement-lab",
+      "id": "static-web-hosting-v2",
+      "placement": "podman-session-candidate",
+      "published_release": null,
+      "source_kind": "portal-card",
+      "source_references": [
+        "deploy/debian/static-publisher/podman-review/Containerfile",
+        "deploy/debian/static-publisher/publisher.py"
+      ],
+      "tag": "code",
+      "title": "Static Web Hosting",
+      "worker_runnable": false
+    },
+    {
+      "evidence": "offline-signed-lab",
+      "id": "data-to-excel",
+      "placement": "podman-batch-candidate",
+      "published_release": null,
+      "source_kind": "linked-export",
+      "source_references": [
+        "deploy/vps-live/taskrunner-collections/native_xlsx_snapshot.py",
+        "deploy/vps-current/taskrunner-access/native_collections_adapter.py"
+      ],
+      "tag": null,
+      "title": "Data to Excel",
+      "worker_runnable": false
+    }
+  ],
+  "published_release_contract": {
+    "canonical_encoding": "compact sorted-key ASCII JSON",
+    "canonical_fields": [
+      "artifact_sha256",
+      "env",
+      "expires",
+      "generation",
+      "platform",
+      "runtime",
+      "service",
+      "version"
+    ],
+    "release_id": "sha256(canonical envelope bytes)",
+    "signature_domain_ascii": "microrunner:service-release-sync:v1",
+    "signature_domain_suffix_hex": "00",
+    "status": "offline-contract-no-mounted-fetch-route",
+    "verification": "existing pinned Kamaji signer and exact service/platform/runtime/environment scope"
+  },
+  "schema": 1
+}
