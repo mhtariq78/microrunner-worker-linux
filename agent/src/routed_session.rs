@@ -67,7 +67,14 @@ mod tests {
         assert_eq!(start_routed(&catalog["video-call"],video,good(video),Some(&mut a),100),Ok("video-call".into()));
         assert_eq!(start_routed(&catalog["video-call"],video,good(video),Some(&mut a),110),Err(RouteState::Stale));
         let chat=RouteClaim{service:"text-chat",route_profile:"arbitrary",..video};
-        assert_eq!(start_routed(&catalog["text-chat"],chat,good(chat),Some(&mut a),100),Err(RouteState::NoExpectedRoute));
+        assert_eq!(start_routed(&catalog["text-chat"],chat,good(chat),Some(&mut a),100),Err(RouteState::WrongRoute));
         assert_eq!(a.calls,2);
+        for (service,route_profile) in [("text-chat","debian-text:/text"),("multimedia-messaging","debian-stream:/multimedia"),("group-text-chat","debian-stream:/group-text"),("group-multimedia-chat","debian-stream:/group-multimedia")] {
+            let claim=RouteClaim{service,route_profile,..voice};
+            assert_eq!(start_routed(&catalog[service],claim,good(claim),Some(&mut a),100),Ok(service.into()));
+            let wrong=RouteClaim{route_profile:"wrong",..claim};
+            assert_eq!(start_routed(&catalog[service],claim,good(wrong),Some(&mut a),100),Err(RouteState::WrongRoute));
+        }
+        assert_eq!(a.calls,6);
     }
 }

@@ -31,6 +31,10 @@ fn owner(s:&str)->Option<Owner>{
 
 fn route(id:&str)->Option<&'static str>{
     match id {
+        "text-chat"=>Some("debian-text:/text"),
+        "multimedia-messaging"=>Some("debian-stream:/multimedia"),
+        "group-text-chat"=>Some("debian-stream:/group-text"),
+        "group-multimedia-chat"=>Some("debian-stream:/group-multimedia"),
         "voice-call"=>Some("debian-voice:/voice"),
         "video-call"=>Some("debian-av:/video"),
         "one-to-one-meetup"=>Some("debian-stream:/meetup"),
