@@ -1,6 +1,8 @@
 import hashlib
 import errno
 import json
+import os
+import stat
 from pathlib import Path
 from contextlib import nullcontext, contextmanager
 from tempfile import TemporaryDirectory
@@ -37,6 +39,19 @@ class Delivery(unittest.TestCase):
         self.assertEqual(trust["grants"],["image-reducer-png"])
         self.assertTrue(d["re"].fullmatch(r"[a-z][a-z0-9_-]{0,63}",trust["grants"][0]))
         self.assertEqual(trust["grants"][0]+".json","image-reducer-png.json")
+
+    def test_restrictive_umask_cannot_hide_public_signed_grant_from_worker_group(self):
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"grants"
+            old=os.umask(0o077)
+            try:
+                a["create_grant_directory"](path,os.getgid())
+            finally:
+                os.umask(old)
+            m=path.stat()
+            self.assertEqual(stat.S_IMODE(m.st_mode),0o750)
+            self.assertEqual(m.st_gid,os.getgid())
+            self.assertEqual(m.st_uid,os.geteuid())
 
     def test_current_invocation_must_show_accepted_poll(self):
         wait=a["wait_batch_poll"]

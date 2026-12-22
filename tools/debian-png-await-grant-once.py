@@ -11,7 +11,7 @@ import sys
 import time
 
 DELIVERY=Path("/opt/microrunner/png-consent-review/debian-png-grant-delivery.py")
-PIN="940e8f43bb0480e7276be3066a3d53825ecb730d4f775c509439904787255987"
+PIN="b07fe985fc41b64d0dab69e493a4203985173f7ce088d65b88f44fdcd14a81d5"
 MAX_WINDOW=7200
 
 def await_grant(deadline,invoke,clock=time.time,sleep=time.sleep):
@@ -56,9 +56,13 @@ def main():
                 if (line.startswith(("PNG_NATIVE_PILOT_STARTED WORKER=","KAMAJI_BATCH_SIGNED_POLL_ACCEPTED","PNG_NATIVE_CONSENT_HELPERS_INSTALLED_DISABLED","PNG_BATCH_USER_RUNTIME_READY"))
                     or line in ("PNG_FETCH_RETRY_STATE_BUSY","PNG_FETCH_RETRY_TRANSPORT_NOT_READY","PNG_FETCH_RETRY_HTTP_TEMPORARY",
                                 "PNG_FETCH_HELD_TLS_HELD","PNG_FETCH_HELD_HTTP_CONTENT_HELD","PNG_FETCH_LOCAL_STATE_HELD",
-                                "PNG_FETCH_SUBPROCESS_HELD","PNG_LOCAL_GRANT_VERIFICATION_HELD")
+                                "PNG_FETCH_SUBPROCESS_HELD","PNG_LOCAL_GRANT_VERIFICATION_HELD",
+                                "PNG_BATCH_READINESS_INVOCATION_HELD","PNG_BATCH_READINESS_RESTARTED",
+                                "PNG_BATCH_READINESS_GRANT_HELD","PNG_BATCH_READINESS_TIME_LIMIT")
                     or re.fullmatch(r"PNG_FETCH_HELD_HTTP_[1-5][0-9]{2}",line)) :
                     print(line[:240],flush=True)
+        if result.returncode==4 and "PNG_ACTIVATION_OUTCOME_UNVERIFIED_RECONCILE; DO_NOT_RETRY" in result.stderr.decode("utf-8",errors="replace").splitlines():
+            print("PNG_ACTIVATION_OUTCOME_UNVERIFIED_RECONCILE; DO_NOT_RETRY",flush=True)
         return result.returncode
     return await_grant(a.deadline,invoke)
 

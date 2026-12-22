@@ -23,7 +23,7 @@ BASE=Path("/opt/microrunner/png-consent-review")
 ENROLL=Path("/opt/mr-vps-preview/debian-kamaji-link-canary.py")
 STATE="/var/lib/mr-vps-preview"
 ACTIVATOR="activate-debian-png-admitted-pilot.py"
-ACTIVATOR_PIN="789f9fa337013f0584f976b9c2676306a4c38458b0bf33fde4520a2297ae16cc"
+ACTIVATOR_PIN="d6ee7cb669f508d4f7198d0ed24bf3a33418c4dbb6d737716867503d351dafce"
 TRUST=Path("/etc/microrunner/png-delivery-public-trust.json")
 PIN_FIELDS={"schema","worker","operator","qualifier","kamaji"}
 

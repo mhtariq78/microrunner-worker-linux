@@ -66,6 +66,25 @@ def atomic_new(path,data,mode):
         os.link(tmp,path)
     finally:tmp.unlink(missing_ok=True)
 
+def create_grant_directory(path, gid):
+    """Public signed records readable by the dedicated Worker, never writable by it."""
+    if type(gid) is not int or gid<0:
+        raise ValueError("Invalid grant group")
+    path.mkdir(mode=0o700)
+    owner=os.geteuid()
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        if os.fstat(fd).st_uid!=owner:
+            raise RuntimeError("Unexpected grant directory owner")
+        os.fchown(fd,owner,gid)
+        # systemd UMask=0077 otherwise reduces mkdir(0755) to mode 0700.
+        os.fchmod(fd,0o750)
+        m=os.fstat(fd)
+        if m.st_uid!=owner or m.st_gid!=gid or stat.S_IMODE(m.st_mode)!=0o750:
+            raise RuntimeError("Grant directory permissions not verified")
+    finally:
+        os.close(fd)
+
 def status(*args):
     out=run("runuser","-u","mr-admin","--","/usr/bin/python3","-I","-B",CLI,*args)
     m=re.fullmatch(r"PNG_AGREEMENT_REVISION=([0-9]+) ELIGIBLE=(True|False) AGREED=(True|False)",out)
@@ -76,20 +95,20 @@ def wait_batch_poll():
     """Only a current invocation's accepted signed poll establishes readiness."""
     invocation=run("systemctl","show",UNIT,"--property=InvocationID","--value")
     if not re.fullmatch("[0-9a-f]{32}",invocation) or invocation=="0"*32:
-        raise RuntimeError("Native batch invocation unavailable")
+        print("PNG_BATCH_READINESS_INVOCATION_HELD",flush=True);raise RuntimeError("Native batch invocation unavailable")
     end=time.monotonic()+80
     while time.monotonic()<end:
         if run("systemctl","show",UNIT,"--property=InvocationID","--value")!=invocation:
-            raise RuntimeError("Native batch restarted before accepted poll")
+            print("PNG_BATCH_READINESS_RESTARTED",flush=True);raise RuntimeError("Native batch restarted before accepted poll")
         log=run("journalctl","--boot","--no-pager","-o","cat","_SYSTEMD_INVOCATION_ID="+invocation,timeout=10)
         lines=log.splitlines()
         if any(line in ("KAMAJI_BATCH Ok(Idle)","KAMAJI_BATCH Ok(Accepted)") for line in lines):
             print("KAMAJI_BATCH_SIGNED_POLL_ACCEPTED",flush=True)
             return
         if any(line.startswith(("KAMAJI_BATCH_HELD:","KAMAJI_BATCH_GRANT_HELD ")) for line in lines):
-            raise RuntimeError("Native batch rejected reviewed grant")
+            print("PNG_BATCH_READINESS_GRANT_HELD",flush=True);raise RuntimeError("Native batch rejected reviewed grant")
         time.sleep(3)
-    raise RuntimeError("Native batch signed poll not accepted within readiness window")
+    print("PNG_BATCH_READINESS_TIME_LIMIT",flush=True);raise RuntimeError("Native batch signed poll not accepted within readiness window")
 
 def main():
     if os.geteuid()!=0:raise RuntimeError("Use approved guest maintenance")
@@ -101,8 +120,9 @@ def main():
     if hashlib.sha256(BIN.read_bytes()).hexdigest()!=BUILD:raise ValueError("Reviewed executable changed")
     # Reuse actual native fixture proof; verify current image/rootless account without rerunning fixture.
     run("/usr/bin/python3","-I","-B",str(BASE/"install-debian-png-native-consent.py"),"--apply",timeout=60)
-    uid=pwd.getpwnam("mr-vps-preview").pw_uid
-    if uid==0:raise RuntimeError("Wrong runtime account")
+    account=pwd.getpwnam("mr-vps-preview")
+    uid=account.pw_uid
+    if uid==0 or account.pw_gid==0:raise RuntimeError("Wrong runtime account")
     run("systemctl","start",f"user@{uid}.service")
     cmd=("runuser","-u","mr-vps-preview","--","env","-i","HOME=/var/lib/microrunner-batch-home",f"XDG_RUNTIME_DIR=/run/user/{uid}","PATH=/usr/bin:/bin","/usr/bin/podman","--remote=false")
     if run(*cmd,"info","--format","{{.Host.Security.Rootless}}|{{.Host.CgroupsVersion}}")!="true|v2":raise RuntimeError("Runtime not rootless cgroups v2")
@@ -120,7 +140,7 @@ def main():
     checked_bundle(raw,int(time.time()))
     new_grant=GRANTS/(GRANT_ID+".json");changed=False
     try:
-        GRANTS.mkdir(mode=0o755)
+        create_grant_directory(GRANTS,account.pw_gid)
         atomic_new(new_grant,canonical(grant)+b"\n",0o644)
         atomic_new(TRUST,canonical(trust)+b"\n",0o644)
         if not agreed:
