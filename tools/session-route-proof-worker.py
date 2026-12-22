@@ -17,7 +17,8 @@ ROUTES={
  "voice-call":"debian-voice:/voice","video-call":"debian-av:/video",
  "group-text-chat":"debian-stream:/group-text","group-multimedia-chat":"debian-stream:/group-multimedia",
  "group-voice-call":"debian-stream:/group-voice","group-video-call":"debian-stream:/group-video",
- "one-to-one-meetup":"debian-stream:/meetup","group-meetup":"debian-stream:/group-meetup","screen-share":"debian-stream:/screen-share"}
+ "one-to-one-meetup":"debian-stream:/meetup","group-meetup":"debian-stream:/group-meetup","screen-share":"debian-stream:/screen-share",
+ "whiteboard":"debian-board:/whiteboard"}
 RELAY={"voice-call","video-call","group-voice-call","group-video-call","one-to-one-meetup","group-meetup","screen-share"}
 
 @dataclass(frozen=True)

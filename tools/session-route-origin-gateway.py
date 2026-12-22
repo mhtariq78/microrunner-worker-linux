@@ -28,6 +28,7 @@ PROOF="/internal/v2/session-route-proof"
 REQUEST_HEADERS=("Content-Type","Authorization","X-Meeting-Client","X-Group-Client","X-Meetup-Client","X-MicroRunner-Admission","X-MicroRunner-Session-Assignment","Origin","Host")
 RESPONSE_HEADERS=("Content-Type","Content-Disposition","Cache-Control","X-Content-Type-Options")
 PATH=re.compile(r"/[a-zA-Z0-9_./-]{0,511}(?:\?after=[0-9]{1,9})?")
+WHITEBOARD=re.compile(r"/api/whiteboard/(?:create|join|state|action|close)(?:\?since=(?:-1|[0-9]{1,7}))?")
 
 
 class UnixHTTP(http.client.HTTPConnection):
@@ -75,14 +76,16 @@ def handler(pin,proof_port,current,*,unix_factory=UnixHTTP,tcp_factory=http.clie
             connection=None
             try:
                 if self.client_address[0]!="127.0.0.1" or not current():return self.denied(503)
-                if not PATH.fullmatch(self.path) or "//" in self.path or ".." in self.path or self.path.startswith("/internal/") and self.path not in (PROOF,"/internal/v2/session-origin-probe"):
+                is_board=getattr(pin.route,"service",None)=="whiteboard"
+                valid_path=(self.path in (PROOF,"/internal/v2/session-origin-probe") or WHITEBOARD.fullmatch(self.path)) if is_board else PATH.fullmatch(self.path)
+                if not valid_path or "//" in self.path or ".." in self.path or self.path.startswith("/internal/") and self.path not in (PROOF,"/internal/v2/session-origin-probe"):
                     return self.denied(404)
                 if self.headers.get_all("Host",[])!=[pin.hostname] or self.headers.get_all("Transfer-Encoding",[]):
                     return self.denied(403)
                 a=self.headers.get_all("X-MicroRunner-Admission",[])
                 if len(a)!=1 or not hmac.compare_digest(a[0],pin.route.admission):return self.denied(403)
                 headers={}
-                for name in REQUEST_HEADERS:
+                for name in REQUEST_HEADERS+(("X-Whiteboard-Client","X-MicroRunner-Board-Owner") if is_board else ()):
                     vals=self.headers.get_all(name,[])
                     if len(vals)>1 or vals and (len(vals[0])>4096 or any(ord(c)<32 or ord(c)>126 for c in vals[0])):
                         return self.denied(400)
