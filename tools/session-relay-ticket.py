@@ -9,18 +9,22 @@ from dataclasses import asdict
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec,spec_from_loader
 import json
+import hashlib
+import http.client
+import ssl
 from pathlib import Path
 import re
 import secrets
 import sys
 import time
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey, Ed25519PrivateKey
 from cryptography.exceptions import InvalidSignature
 
 loader=SourceFileLoader("mr_session_turn_probe",str(Path(__file__).with_name("session-turn-probe.py")))
 spec=spec_from_loader(loader.name,loader)
 turn=module_from_spec(spec);sys.modules[spec.name]=turn;loader.exec_module(turn)
 DOMAIN=b"microrunner-session-relay-ticket-v1\0"
+REQUEST_DOMAIN=b"microrunner-session-relay-request-v1\0"
 FIELDS={"schema","worker","build","release","route_id","service","profile","challenge","issued","expires","endpoint","credentials"}
 PIN_FIELDS=("worker","build","release","route_id","service","profile")
 RELAY_PORTS={
@@ -40,6 +44,16 @@ def unique(pairs):
 def canonical(obj):
     return json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")
 
+
+def sign_request(pin,challenge,key,now):
+    """Existing enrolled host key only; never place key in the container."""
+    if (not isinstance(key,Ed25519PrivateKey) or type(now) is not int or not now<pin.expires
+        or type(challenge) is not str or not re.fullmatch(r"[a-f0-9]{32}",challenge)
+        or pin.service not in RELAY_PORTS or hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:32]!=pin.worker):
+        raise ValueError("Unapproved relay ticket request")
+    record={k:getattr(pin,k) for k in PIN_FIELDS}
+    record.update(schema=1,challenge=challenge,issued=now)
+    return canonical({"record":record,"signature":key.sign(REQUEST_DOMAIN+canonical(record)).hex()})
 
 def validate(raw,pin,challenge,endpoint,kamaji,now):
     if (type(raw) is not bytes or not 0<len(raw)<=8192 or type(now) is not int
@@ -90,5 +104,33 @@ class RelayHealth:
             pair=validate(raw,pin,challenge,self.endpoint,self.kamaji,int(self.clock()))
             if self.measure(self.endpoint,pair) is not True:return False
             return int(self.clock())<min(pin.expires,*(c.expires for c in pair))
-        except (OSError,ValueError,TypeError,KeyError,AttributeError,InvalidSignature):
+        except (OSError,http.client.HTTPException,ValueError,TypeError,KeyError,AttributeError,InvalidSignature):
             return False
+
+
+class RelayHTTPS:
+    """Exact existing Kamaji Worker TLS origin; no redirects or plaintext fallback."""
+    def __init__(self,key,token,*,origin="67.227.96.2",port=443,ca=None,clock=time.time):
+        if (not isinstance(key,Ed25519PrivateKey) or type(token) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{43}",token)
+            or (origin!="67.227.96.2" and not (origin=="127.0.0.1" and ca is not None))
+            or (origin=="67.227.96.2" and (port!=443 or ca is not None))):
+            raise ValueError("Approved Kamaji TLS origin and enrolled identity required")
+        self._key=key;self._token=token;self.origin=origin;self.port=port;self.clock=clock
+        self.context=ssl.create_default_context(cafile=ca);self.context.minimum_version=ssl.TLSVersion.TLSv1_2
+
+    def __call__(self,pin,challenge):
+        if self.context.verify_mode!=ssl.CERT_REQUIRED or not self.context.check_hostname:
+            raise ValueError("Kamaji certificate validation required")
+        body=sign_request(pin,challenge,self._key,int(self.clock()))
+        if len(body)>4096:raise ValueError("Oversized relay request")
+        conn=http.client.HTTPSConnection(self.origin,self.port,context=self.context,timeout=5)
+        try:
+            conn.request("POST","/worker/v1/session-relay-ticket",body=body,headers={"Authorization":"Bearer "+self._token,"Content-Type":"application/json","Accept":"application/json","Connection":"close"})
+            response=conn.getresponse()
+            if (response.status!=200 or response.getheader("Content-Type","").split(";",1)[0]!="application/json"
+                or response.getheader("Cache-Control","")!="no-store"):
+                raise ValueError("Relay ticket unavailable")
+            raw=response.read(8193)
+            if not 0<len(raw)<=8192:raise ValueError("Invalid relay ticket response size")
+            return raw
+        finally:conn.close()

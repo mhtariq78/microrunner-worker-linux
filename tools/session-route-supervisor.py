@@ -84,7 +84,45 @@ class BoundedProbeServer(ThreadingHTTPServer):
         finally:self.limit.release()
 
 
-def run(route_id,*,relay_probe=None):
+def configured_relay(pin,kamaji,key,uid):
+    """Explicit protected candidate only; reuse fresh endpoint measurements.
+
+    Installer must independently review actual relay address/range, provision
+    the dedicated 0700 cache, and mount the authenticated ticket issuer.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    import ipaddress
+    loader=SourceFileLoader("mr_session_relay_cache",str(Path(__file__).with_name("session-relay-cache.py")))
+    spec=spec_from_loader(loader.name,loader);cache=module_from_spec(spec);sys.modules[spec.name]=cache;loader.exec_module(cache)
+    policy=TRUST_DIR/"relay-health.json"
+    original=read(policy,0,8192);doc=json.loads(original,object_pairs_hook=health.unique)
+    route=pin.route
+    if (type(doc) is not dict or set(doc)!={"schema","worker","build","kamaji","endpoints"}
+        or type(doc["schema"]) is not int or doc["schema"]!=1 or doc["worker"]!=route.worker
+        or doc["build"]!=route.build or doc["kamaji"]!=kamaji or type(doc["endpoints"]) is not dict
+        or not set(doc["endpoints"])<={"3478","3480"}):raise ValueError("Unreviewed protected relay endpoint policy")
+    port=cache.ticket.RELAY_PORTS.get(route.service)
+    d=doc["endpoints"].get(str(port))
+    if (type(d) is not dict or set(d)!={"address","port","relayed_ip","low_port","high_port"}
+        or type(d["port"]) is not int or d["port"]!=port or type(d["low_port"]) is not int
+        or type(d["high_port"]) is not int or not 1024<=d["low_port"]<=d["high_port"]<=65535
+        or any(type(d[x]) is not str or str(ipaddress.IPv4Address(d[x]))!=d[x] for x in ("address","relayed_ip"))):raise ValueError("Exact reviewed relay address and port range required")
+    endpoint=cache.ticket.turn.Endpoint(**d)
+    def request(current,challenge):
+        # Enrollment is existing protected host state. Read on each request to
+        # accommodate normal credential rotation; never store it in the cache.
+        enrollment=json.loads(read(ENROLLED/"enrollment.json",uid,4096,secret=True),object_pairs_hook=health.unique)
+        if (type(enrollment) is not dict or set(enrollment)!={"worker_id","credential"}
+            or enrollment["worker_id"]!=route.worker):raise ValueError("Foreign enrollment")
+        return cache.ticket.RelayHTTPS(key,enrollment["credential"])(current,challenge)
+    shared=cache.SharedRelayHealth(Path("/var/lib/microrunner-session/relay-health"),endpoint,Ed25519PublicKey.from_public_bytes(bytes.fromhex(kamaji)),request)
+    def measured(current):
+        try:
+            return current==pin and read(policy,0,8192)==original and shared(current) is True
+        except (OSError,ValueError):return False
+    return measured
+
+def run(route_id,*,relay_probe=None,reviewed_relay=False):
     if type(route_id) is not str or not signer.ID.fullmatch(route_id):raise ValueError("Invalid route identity")
     trust=TRUST_DIR/(route_id+".trust.json");consent_file=TRUST_DIR/(route_id+".consent.json")
     uid=os.geteuid()
@@ -97,6 +135,8 @@ def run(route_id,*,relay_probe=None):
     build_hash=hashlib.sha256(read(BIN,0,64*1024*1024)).hexdigest()
     pin,kamaji,port=parse(read(trust,0,16384),public,build_hash,int(time.time()))
     if pin.route.route_id!=route_id:raise ValueError("Foreign service route trust")
+    if reviewed_relay is True and relay_probe is None and pin.route.service in signer.RELAY:
+        relay_probe=configured_relay(pin,kamaji,key,uid)
     # Mounted config must describe exactly this protected route, without key.
     p=pin.route
     expected={"schema":1,"pin":{"worker":p.worker,"build":p.build,"release":p.release,"route_id":p.route_id,"kind":KIND[p.service],"hostname":pin.hostname,"admission":p.admission},"worker_public":public.hex(),"kamaji_public":kamaji,"nonce":pin.local_nonce,"expires":p.expires,"slots":p.slots}
@@ -136,4 +176,6 @@ def run(route_id,*,relay_probe=None):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route-id",required=True)
-    run(parser.parse_args().route_id)
+    parser.add_argument("--reviewed-relay-health",action="store_true")
+    args=parser.parse_args()
+    run(args.route_id,reviewed_relay=args.reviewed_relay_health)
