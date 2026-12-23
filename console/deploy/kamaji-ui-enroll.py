@@ -35,9 +35,12 @@ class Refused(ValueError):
         self.state = state
 
 
-def receive(sock):
+def receive(sock,native=False):
     peer = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-    if peer[1] != pwd.getpwnam("mr-admin").pw_uid:
+    if native:
+        from local_native_authority import native_peer
+        if not native_peer(peer[0],peer[1]):raise Refused("local_admin_required")
+    elif peer[1] != pwd.getpwnam("mr-admin").pw_uid:
         raise Refused("local_admin_required")
     sock.settimeout(3)
     buf = bytearray()
@@ -680,11 +683,21 @@ def main():
     import sys
     with socket.socket(fileno=os.dup(0)) as sock:
         try:
-            req = receive(sock)
-            validate(req)
+            native=len(sys.argv)==3 and sys.argv[2]=="native"
+            if len(sys.argv)!=2 and not native:raise Refused("service_unavailable")
             tool, state, user = CONFIGS[sys.argv[1]]
-            if len(sys.argv) != 2 or os.geteuid() != pwd.getpwnam(user).pw_uid or os.geteuid() == 0:
+            if os.geteuid() != pwd.getpwnam(user).pw_uid or os.geteuid() == 0:
                 raise Refused("service_unavailable")
+            if native:
+                import stat
+                directory=Path("/usr/libexec/microrunner")
+                module=directory/"local_native_authority.py"
+                for p in (directory,module):
+                    meta=p.lstat()
+                    if p.resolve(strict=True)!=p or meta.st_uid!=0 or meta.st_mode&0o022 or not (stat.S_ISDIR(meta.st_mode) if p==directory else stat.S_ISREG(meta.st_mode)):raise Refused("service_unavailable")
+                sys.path.insert(0,str(directory))
+            req=receive(sock,native=native)
+            validate(req)
             if Path(tool).resolve(strict=True) != Path(tool) or Path(tool).stat().st_uid != 0:
                 raise Refused("service_unavailable")
             api = runpy.run_path(tool)

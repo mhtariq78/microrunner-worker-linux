@@ -31,7 +31,7 @@ if __name__=="__main__":
     protected=Path("/usr/libexec/microrunner")
     if Path(__file__).resolve(strict=True)!=protected/"worker-admin-access.py":
         sys.exit("Use the installed protected Worker access command.")
-    for part in (protected,*(protected/n for n in ("local_admin_trust.py","lab_local_admin_pairing.py","lab_https_enrollment_decisions.py"))):
+    for part in (protected,*(protected/n for n in ("local_admin_trust.py","lab_local_admin_pairing.py","lab_https_enrollment_decisions.py","local_ssh_recovery.py","ssh_recovery_store.py"))):
         info=part.lstat()
         expected=stat.S_ISDIR if part==protected else stat.S_ISREG
         if part.resolve(strict=True)!=part or not expected(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
@@ -131,7 +131,7 @@ class PrivatePairServer(HTTPServer):
         try:return self.context.wrap_socket(raw,server_side=True),addr
         except BaseException:raw.close();raise
 
-def handler_for(session,authority):
+def handler_for(session,authority,route='/pair/v1/enroll'):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):pass # Never log QR codes, request content or credentials.
         def denied(self,status):
@@ -142,7 +142,7 @@ def handler_for(session,authority):
         def do_GET(self):self.denied(405)
         def do_POST(self):
             try:
-                if (self.path!="/pair/v1/enroll" or self.headers.get_all("Host")!=[authority]
+                if (self.path!=route or self.headers.get_all("Host")!=[authority]
                     or self.headers.get_all("Content-Type")!=["application/json"]
                     or any(self.headers.get_all(k) for k in ("Origin","Cookie","Transfer-Encoding","Expect","Sec-Fetch-Site"))):
                     self.denied(403);return
@@ -166,13 +166,63 @@ def handler_for(session,authority):
                 except OSError:pass
     return Handler
 
+def ssh_command(args):
+    from local_ssh_recovery import private_network,SshPairingSession,PORT
+    from ssh_recovery_store import root_store,ROOT as SSH_ROOT,SSHD,production_stop,trusted_executable
+    if args.action=="ssh-list":
+        if args.device:raise ValueError("Unexpected SSH list argument")
+        if not SSH_ROOT.exists():print("No dedicated SSH devices.");return
+        for id,pin,state,expiry in root_store().list(int(time.time())):
+            print(id,pin,state,datetime.fromtimestamp(expiry,timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+        return
+    if args.action=="ssh-revoke":
+        if not args.device or not re.fullmatch("[0-9a-f]{16}",args.device):raise ValueError("Use device ID from access ssh-list")
+        if input("Revoke this dedicated SSH key for new sessions? Type REVOKE SSH: ").strip()!="REVOKE SSH":return
+        root_store().revoke(args.device);print("SSH key revoked for new sessions; other devices preserved.");return
+    if args.action=="ssh-stop":
+        if args.device:raise ValueError("Unexpected SSH stop argument")
+        if not SSH_ROOT.exists():print("Dedicated SSH recovery is not configured.");return
+        root_store()
+        if input("Stop only the dedicated SSH recovery listener (including its sessions)? Type STOP SSH: ").strip()!="STOP SSH":return
+        production_stop();print("Dedicated SSH listener stopped; browser and Worker jobs unchanged.");return
+    if args.device:raise ValueError("Unexpected SSH pairing argument")
+    if not SSHD.exists():raise ValueError("OpenSSH server is not installed; no package installation was attempted.")
+    trusted_executable(SSHD)
+    holder=Store(ROOT,0,lambda:None)
+    bind=configured_address(holder);subnet=str(local_peer(bind))
+    private_network(bind,subnet)
+    ca=current_server_trust(holder,bind);verified_qr_library()
+    if input(f"Allow one 30-day mr-admin SSH recovery key from private {subnet}, port {PORT}? This allows an administrative shell. Type PAIR SSH: ").strip()!="PAIR SSH":return
+    store=root_store(create=True)
+    management_id=sha256(b"microrunner-local-ssh-recovery-v1\0"+ca).hexdigest()[:32]
+    until=int(time.time())+300
+    session=SshPairingSession(management_id,bind,ca,subnet,lambda w,n:w==management_id and n<until,store.grant)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(ROOT/"tls.crt",ROOT/"tls.key")
+    server=PrivatePairServer((bind,BOOT_PORT),handler_for(session,f"{bind}:{BOOT_PORT}","/pair/v1/ssh"),ctx,IPv4Network(subnet));server.timeout=1
+    try:
+        print("Scan this separate SSH recovery QR privately on the Admin computer. Invitation expires in 5 minutes.")
+        print(terminal_qr(session))
+        completed=None
+        while int(time.time())<until:
+            server.handle_request()
+            if session.result is not None:
+                if completed is None:completed=time.monotonic()
+                if time.monotonic()-completed>=15:
+                    print("Dedicated SSH key approved. Use the Admin computer's pinned recovery launcher.");return
+        print("SSH invitation closed. Use access ssh-list to inspect approved SSH keys.")
+    finally:
+        session.close();server.server_close()
+
 def main():
     os.umask(0o077)
     authorize_console()
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("pair","pair-admin","list","revoke"))
+    parser.add_argument("action",choices=("pair","pair-admin","list","revoke","ssh-pair","ssh-list","ssh-revoke","ssh-stop"))
     parser.add_argument("device",nargs="?")
     args=parser.parse_args()
+    if args.action.startswith("ssh-"):
+        return ssh_command(args)
     holder=Store(ROOT,0,lambda:None)
     bind=configured_address(holder)
     store=Store(ROOT,0,lambda:restart_viewer(bind))

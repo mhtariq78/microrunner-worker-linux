@@ -96,13 +96,9 @@ def read_wire(sock):
 
 def allowed_local(uid,pid):
     if uid==pwd.getpwnam("mr-admin").pw_uid and uid!=0:return True
-    try:gui=pwd.getpwnam("mr-worker-ui").pw_uid
-    except KeyError:return False
-    if uid==0 or uid!=gui:return False
-    # Dedicated local native service is opened by physical-console command.
-    # No generic login/session scope or arbitrary same-UID process is trusted.
-    try:return any(line.partition("::")[2].strip()=="/system.slice/microrunner-tauri-ui.service" for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines())
-    except OSError:return False
+    helper=Path("/usr/libexec/microrunner/local_native_authority.py")
+    protected(helper)
+    return runpy.run_path(str(helper))["native_peer"](pid,uid)
 
 def remote_command(data):
     if type(data) is not dict or set(data)!={"pin","command"}:raise PermissionError("Invalid remote authority")

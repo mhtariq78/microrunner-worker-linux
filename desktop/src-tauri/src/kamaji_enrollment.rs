@@ -92,7 +92,7 @@ fn exchange(command: Command) -> Result<Status, &'static str> {
     let mut wire=serde_json::to_vec(&command).map_err(|_| UNAVAILABLE)?;
     if wire.len() as u64 >= LIMIT { return Err("Invalid Kamaji enrollment input."); }
     wire.push(b'\n');
-    let mut sock=UnixStream::connect(SOCKET).map_err(|_| UNAVAILABLE)?;
+    let mut sock=UnixStream::connect(SOCKET).or_else(|_|UnixStream::connect("/run/microrunner-kamaji-enroll-native.sock")).map_err(|_| UNAVAILABLE)?;
     let timeout=Some(Duration::from_secs(23));
     sock.set_read_timeout(timeout).map_err(|_| UNAVAILABLE)?;
     sock.set_write_timeout(timeout).map_err(|_| UNAVAILABLE)?;

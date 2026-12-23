@@ -1,0 +1,13 @@
+[Unit]
+Description=MicroRunner separately approved private SSH recovery listener
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/microrunner/ssh-recovery/sshd_config
+[Service]
+Type=simple
+ExecStart=/usr/sbin/sshd -D -e -f /etc/microrunner/ssh-recovery/sshd_config
+RuntimeDirectory=microrunner-ssh-recovery
+RuntimeDirectoryMode=0755
+Restart=no
+[Install]
+WantedBy=multi-user.target
