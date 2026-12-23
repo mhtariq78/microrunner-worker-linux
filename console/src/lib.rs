@@ -1,6 +1,7 @@
 pub mod setup;
 pub mod sense;
 pub mod telemetry;
+pub mod operator_display;
 pub mod virtualization_preflight;
 use sense::Host;
 
@@ -32,7 +33,7 @@ pub fn worker_snapshot_for_viewer(host:&Host) -> String {
         let verified=item.last_verified_epoch.map_or_else(||"null".into(),|stamp|stamp.to_string());
         view.push_str(&format!(r#","kamaji_checkin":{{"state":{},"last_verified_epoch":{}}}}}"#,quote(item.state),verified));
     }
-    view
+    operator_display::merge_worker(view,operator_display::read())
 }
 
 pub fn worker_snapshot_with_control(host:&Host, status:microrunner_status_wire::Status) -> String {
@@ -45,9 +46,10 @@ pub fn worker_snapshot_with_control(host:&Host, status:microrunner_status_wire::
 }
 
 pub fn runtime_snapshot(host: &Host) -> String {
-    format!(r#"{{"environment":{},"podman_detected":{},"cgroup_v2":{},"kvm_device_present":{},"qualification":"not_reported","tiny_linux":{}}}"#,
+    let snapshot=format!(r#"{{"environment":{},"podman_detected":{},"cgroup_v2":{},"kvm_device_present":{},"qualification":"not_reported","tiny_linux":{}}}"#,
         quote(host.environment),host.podman_detected,host.cgroup_v2,host.kvm_device_present,
-        virtualization_preflight::collect(host).json())
+        virtualization_preflight::collect(host).json());
+    operator_display::merge_runtime(snapshot,operator_display::read())
 }
 
 #[cfg(test)]

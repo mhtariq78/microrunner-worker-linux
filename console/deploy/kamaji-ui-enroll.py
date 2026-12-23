@@ -143,7 +143,7 @@ def profile_request(key, email, now, net, profile, requested):
 
 def fixed_post(net, route, payload, wanted, auth=None, proof=None):
     if route not in {"/worker/v1/operator-enrollment/request", "/worker/v1/operator-enrollment/request-profile-lease",
-                     "/worker/v1/enrollment-lease", "/worker/v1/hostable/status", "/worker/v1/hostable/save"}:
+                     "/worker/v1/enrollment-lease", "/worker/v1/hostable/status", "/worker/v1/hostable/save", "/worker/v1/display-evidence"}:
         raise Refused("invalid_request")
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(body) > (256 if proof else 3000):
@@ -165,6 +165,10 @@ def fixed_post(net, route, payload, wanted, auth=None, proof=None):
             raise Refused("invalid_request")
         header["X-MicroRunner-Agreement"]="4"
         header["Authorization"]="Bearer "+auth
+    if route=="/worker/v1/display-evidence":
+        if type(payload) is not dict or payload!={} or proof or type(auth) is not str or re.fullmatch(r"[A-Za-z0-9_-]{43}",auth) is None:
+            raise Refused("invalid_request")
+        header["Authorization"]="Bearer "+auth
     if proof:
         header["Authorization"] = "Bearer " + auth
         header["X-MicroRunner-Worker-Renewal"] = proof
@@ -183,7 +187,7 @@ def fixed_post(net, route, payload, wanted, auth=None, proof=None):
             raise Refused("rate_limited")
         if reply.status != wanted or reply.getheader("Content-Type","").split(";")[0].strip() != "application/json":
             raise Refused("service_unavailable")
-        limit = 32768 if route.endswith(("/hostable/status","/hostable/save")) else 4096
+        limit = 32768 if route.endswith(("/hostable/status","/hostable/save","/display-evidence")) else 4096
         raw = reply.read(limit + 1)
         if len(raw) > limit:
             raise Refused("service_unavailable")
@@ -198,6 +202,46 @@ def fixed_post(net, route, payload, wanted, auth=None, proof=None):
         return parsed
     finally:
         conn.close()
+
+
+
+def display_evidence(api, old, worker):
+    """Allowlisted read-only evidence from the same authenticated Worker.
+    The observer never makes display data an authorization to serve.
+    """
+    data=fixed_post(api["HTTPS"](),"/worker/v1/display-evidence",{},200,old["credential"])
+    allowed={"schema","worker","observed","authorization_until","history","podman"}
+    if set(data)!=allowed or data["schema"]!=1 or data["worker"]!=worker:
+        raise Refused("service_unavailable")
+    if any(type(data[k]) is not int or not 0<data[k]<2**53 for k in ("observed","authorization_until")):
+        raise Refused("service_unavailable")
+    jobs=data["history"]
+    history_keys=("job_id","service_id","runtime","queued_at","assigned_at","claimed_at","finished_at","outcome","verified")
+    if jobs is not None:
+        if type(jobs) is not list or len(jobs)>40:
+            raise Refused("service_unavailable")
+        for j in jobs:
+            if (type(j) is not dict or set(j)!=set(history_keys) or not re.fullmatch(r"[a-f0-9]{32}",j.get("job_id",""))
+                or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}",j.get("service_id",""))
+                or j["runtime"] not in ("linux-podman","standalone")
+                or j["outcome"] not in ("queued","running","success","failed","timed_out","cancelled","unconfirmed")
+                or type(j["verified"]) is not bool or j["outcome"]=="success" and not j["verified"]
+                or any(j[k] is not None and (type(j[k]) is not int or not 0<j[k]<2**53) for k in history_keys[3:7])):
+                raise Refused("service_unavailable")
+        jobs=[{k:r[k] for k in history_keys} for r in jobs]
+    podman=data["podman"]
+    if podman is not None:
+        if type(podman) is not list or len(podman)>64:
+            raise Refused("service_unavailable")
+        seen=set()
+        for s in podman:
+            if (type(s) is not dict or set(s)!={"service","variant","state"}
+                or any(type(s[k]) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}",s[k]) for k in ("service","variant"))
+                or s["state"] not in ("eligible","held","unknown") or (s["service"],s["variant"]) in seen):
+                raise Refused("service_unavailable")
+            seen.add((s["service"],s["variant"]))
+        podman=[{k:r[k] for k in ("service","variant","state")} for r in podman]
+    return {"observed":data["observed"],"authorization_until":data["authorization_until"],"history":jobs,"podman":podman}
 
 
 def agreement_snapshot(api, old):

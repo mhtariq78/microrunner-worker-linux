@@ -119,6 +119,14 @@ const checkinLabel=computed(()=>{
 });
 const connectionStatus=computed(()=>previewCheckin.value?.label ?? (linked.value?'Linked to Kamaji':value(snap.value?.pairing?.status,'Not linked')));
 const jobRows=computed(()=>{
+ const native=snap.value?.jobs?.native_rows;
+ if(Array.isArray(native)){
+  const filterText=filter.value.trim().toLowerCase();
+  const label={success:"Verified success",failed:"Failed",timed_out:"Timed out",cancelled:"Cancelled",unconfirmed:"Unconfirmed result",running:"Running",queued:"Queued"};
+  return native.map(r=>({id:r.job_id,service:r.service_id+" · "+r.runtime,status:label[r.outcome]??"Unknown",
+    time:new Date((r.finished_at??r.claimed_at??r.queued_at)*1000).toISOString().replace(".000Z","Z")}))
+    .filter(row=>!filterText||Object.values(row).join(" ").toLowerCase().includes(filterText));
+ }
  const lines=(snap.value?.jobs?.history??'').split(/\r?\n/), query=filter.value.trim().toLowerCase();
  const rows=[];
  for(let i=0;i<lines.length;i++){
@@ -129,6 +137,16 @@ const jobRows=computed(()=>{
   rows.push({time:event?.[1]??'',service:event?.[2]??'',status:event?.[3]??line,id});
  }
  return rows;
+});
+const nativeRuns=computed(()=>{
+ const rows=snap.value?.jobs?.native_rows;
+ if(!Array.isArray(rows))return null;
+ const stamp=n=>Number.isSafeInteger(n)?new Date(n*1000).toISOString().replace(".000Z","Z"):null;
+ const outcomes={success:"acknowledged",failed:"failed",timed_out:"expired",cancelled:"cancelled",unconfirmed:"finished",running:"started",queued:"received"};
+ return rows.map(r=>({source:"kamaji_receipt",scope:"customer",service_id:r.service_id,job_id:r.job_id,
+   runtime:r.runtime,outcome:outcomes[r.outcome],queued_at:stamp(r.queued_at),received_at:null,
+   started_at:stamp(r.claimed_at),finished_at:stamp(r.finished_at),acknowledged_at:r.verified&&r.outcome==="success"?stamp(r.finished_at):null,
+   attempts:null,metrics:{receipt_elapsed_ms:Number.isSafeInteger(r.claimed_at)&&Number.isSafeInteger(r.finished_at)&&r.finished_at>=r.claimed_at?(r.finished_at-r.claimed_at)*1000:null}}));
 });
 const serviceRows=computed(()=>services.value?.rows ?? []);
 const eligibilityFilter=ref('all'), agreementFilter=ref('all'), serviceSearch=ref('');
@@ -203,7 +221,7 @@ async function enrollmentConfirmed(){
  void run(worker.snapshot,true);
  void checkLeaseNotice();
 }
-const leaseExpiry=computed(()=>leaseStatus.value?.expires_at>0?new Date(leaseStatus.value.expires_at*1000).toLocaleString():'Not available');
+const leaseExpiry=computed(()=>{const until=leaseStatus.value?.expires_at??snap.value?.enrollment_lease?.expires_at??snap.value?.authorization_until;return Number.isSafeInteger(until)&&until>0?new Date(until*1000).toLocaleString():'Not available';});
 let leaseTimer, previousLease=null, dismissedLease='';
 function readLeaseNotice(view){
  if(!view||!Number.isSafeInteger(view.revision)||!Number.isSafeInteger(view.expires_at)||!Number.isSafeInteger(view.server_time))return;
@@ -226,14 +244,14 @@ function dismissLeaseNotice(){
 }
 watch([workerId,linked],([id],[old])=>{
  if(id!==old){clearTimeout(leaseTimer);previousLease=null;leaseStatus.value=null;leaseNotice.value=false;dismissedLease='';}
- if(id)void checkLeaseNotice();
+ if(id&&nativeDesktop)void checkLeaseNotice();
 });
 const agreementsConnected=computed(()=>nativeDesktop ? snap.value?.kamaji_checkin?.state==='checking' : linked.value);
-const canRefreshServices=computed(()=>agreementsConnected.value&&!services.value?.busy&&!services.value?.dirty&&(nativeDesktop||allow('services')));
+const canRefreshServices=computed(()=>agreementsConnected.value&&!services.value?.busy&&!services.value?.dirty&&(nativeDesktop||allow('services')||(!nativeDesktop&&!!workerId.value)));
 let agreementRead=0;
 watch([workerId,agreementsConnected],()=>{agreementRead++;nativeAgreement.value=null;},{flush:'sync'});
 async function refreshAgreements(){
- if(!nativeDesktop){return run(worker.refreshServices);}
+ if(!nativeDesktop){return run(worker.snapshot);}
  if(!canRefreshServices.value)return;
  const ticket=++agreementRead;
  const prior=nativeAgreement.value;
@@ -511,7 +529,12 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
   <div class="row"><strong>Connection</strong><span role="status">{{connectionStatus}}</span></div>
   <div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div>
  </template>
- <EnrollmentLease v-if="!nativeDesktop && (linked || leaseStatus)" :key="workerId" @checked="readLeaseNotice"/>
+  <section v-if="!nativeDesktop && workerId" class="lease-settings" aria-label="Enrollment lease">
+  <div class="surface-heading"><h3>Enrollment lease</h3><button type="button" class="secondary" :disabled="busy" @click="run(worker.snapshot)">Check lease</button></div>
+  <p class="note">Kamaji sets the expiry. The existing authorization is preserved.</p>
+  <div class="row"><strong>Expires</strong><span>{{leaseExpiry}}</span></div>
+  <p class="note">Remote lease changes require an approved management device; the current HTTPS viewer is read-only.</p>
+ </section>
  <p v-if="!nativeDesktop && !linked && snap?.pairing?.pending" class="note">Kamaji is waiting for Admin approval. Leave the app open to check automatically.</p>
  <template v-else-if="!nativeDesktop && !linked && cap('pairing')">
   <p class="lead">Enter the device admin’s details. We’ll send a verification code to their email before Kamaji reviews the request.</p>
@@ -580,7 +603,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
  <p v-if="agreementsConnected&&!services?.busy&&services?.known&&!serviceRows.length">Kamaji did not list any services for this worker.</p>
  <PrivateTestPreferences/>
 </section>
-<section v-if="tab==='Service Performance'" class="performance-pane"><ServicePerformance :runs="snap?.runs ?? null" :catalog="serviceRows" /></section>
+<section v-if="tab==='Service Performance'" class="performance-pane"><ServicePerformance :runs="nativeRuns ?? snap?.runs ?? null" :catalog="serviceRows" /></section>
 <section v-if="tab==='System Indicators'" class="system-pane"><SystemIndicators :snapshot="snap" /></section>
 <section v-if="tab==='Network'" class="network-panel">
  <article class="surface">
@@ -724,7 +747,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
    <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Job / site ID</th></tr></thead>
    <tbody>
     <tr v-for="(entry,index) in jobRows" :key="index" class="job-log-row"><td><time v-if="entry.time" :datetime="entry.time">{{entry.time.replace('T',' ').slice(0,-1)}}</time><template v-else>â€”</template></td><td>{{entry.service||'â€”'}}</td><td>{{entry.status}}</td><td>{{entry.id||'â€”'}}</td></tr>
-    <tr v-if="!jobRows.length"><td colspan="4">{{cap('jobs')||filter?'No reported jobs match this filter.':'Live job history is not available in this build.'}}</td></tr>
+    <tr v-if="!jobRows.length"><td colspan="4">{{snap?.jobs?.known||cap('jobs')||filter?'No reported jobs match this filter.':'Live job history is not available in this build.'}}</td></tr>
    </tbody>
   </table>
  </div>
