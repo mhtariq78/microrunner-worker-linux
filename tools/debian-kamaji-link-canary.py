@@ -23,7 +23,7 @@ ORIGIN="67.227.96.2"
 REQUEST_DOMAIN=b"microrunner-worker-operator-request-v1\0"
 PAIR_DOMAIN=b"microrunner-worker-pair-v1\0"
 E="/worker/v1/operator-enrollment/"
-PATHS={E+"request",E+"verify",E+"status","/worker/v1/heartbeat"}
+PATHS={E+"request",E+"verify",E+"status",E+"request-relink","/worker/v1/heartbeat"}
 ID=re.compile(r"[0-9a-f]{32}\Z")
 TOKEN=re.compile(r"[A-Za-z0-9_-]{43}\Z")
 CODE=re.compile(r"[A-Z2-7]{26}\Z")
@@ -161,6 +161,19 @@ def verify(key,code,net):
     if data.get("worker_id")!=ident or data.get("state")!="pending_approval" or not is_match(TOKEN,token):
         raise ValueError("Kamaji did not issue a pending review token")
     return {"worker_id":ident,"pending":token}
+
+def request_relink(key,email,now,pending,net):
+    if not is_match(EMAIL,email) or not is_match(TOKEN,pending):
+        raise ValueError("Invalid same-device relink input")
+    ident=hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:32]
+    commitment=hashlib.sha256(pending.encode("ascii")).hexdigest()
+    message=b"microrunner-worker-relink-v2\0"+b"\0".join(x.encode("ascii") for x in (ident,email,str(now),commitment))
+    r=net.post(E+"request-relink",{"worker_id":ident,"email":email,"timestamp":now,
+               "commitment":commitment,"signature":b64(key.sign(message))},202)
+    if r.get("worker_id")!=ident or r.get("state") not in ("pending_approval","approved"):
+        raise ValueError("Kamaji did not confirm the relink request")
+    return r["state"]
+
 
 def approval(session,net):
     token=session.get("pending")

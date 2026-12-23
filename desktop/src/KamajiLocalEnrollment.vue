@@ -9,7 +9,7 @@ import {connectionProfile,readyProfile,canRetryEnrollment} from './connection-pr
 const emit=defineEmits(['connected','lease-checked','edit-profile']);
 const props=defineProps({checking:Boolean,lastCheckIn:{type:String,default:'Not verified yet'}});
 const model=ref(null), code=ref(''), busy=ref(false), error=ref('');
-const profile=ref(null), profileError=ref(''), retryable=ref(false);
+const profile=ref(null), profileError=ref(''), retryable=ref(false), emailRecovery=ref(false);
 const profileReady=computed(()=>readyProfile(profile.value));
 async function readSavedProfile(){
   profileError.value='';
@@ -24,11 +24,13 @@ const copy={
   registered:'Use the same Worker identity to check or renew the connection.',
   code_sent:'Open the Kamaji email, copy its verification code, and paste it below.',
   pending_approval:'Waiting for Kamaji Admin approval. Status updates automatically.',
+  relink_requesting:'Sending the signed reconnection request. No email code is needed.',
   checking:'Kamaji accepted the check-in. Hosting eligibility is checked separately.',
   rejected:'Kamaji Admin declined the request. No credential was changed.',
   expired:'The verification or approval window expired. Request a fresh code.',
 };
 const errors={
+  email_reverification_required:'Email verification is required for this connection. Use Verify email below.',
   local_admin_required:'Open the native Worker as mr-admin at the Debian console.',
   service_unavailable:'The local enrollment service or Kamaji is unavailable. No credential was changed.',
   busy:'The Worker is checking in. Try again shortly.',
@@ -50,23 +52,25 @@ async function run(action, data={}) {
   busy.value=true; error.value=''; retryable.value=false;
   try {
     const result=await (action==='request'
-      ? worker.requestPairingEmail(data.email,data.profile,data.requested_lease)
+      ? (data.force_email?localKamajiEnrollment({action,...data}):worker.requestPairingEmail(data.email,data.profile,data.requested_lease))
       : action==='verify'?worker.verifyPairingCode(data.code)
       : localKamajiEnrollment({action,...data}));
-    if(errors[result?.state]) { error.value=errors[result.state]; retryable.value=canRetryEnrollment(action,result.state); return; }
+    if(errors[result?.state]) { if(result.state==='email_reverification_required'){emailRecovery.value=true;model.value={...result,state:'registered'};} error.value=errors[result.state]; retryable.value=canRetryEnrollment(action,result.state); return; }
     if(!Object.hasOwn(copy,result?.state)) throw new Error('Could not read Kamaji enrollment.');
     model.value=result;
+    if(result.state==='code_sent'||result.state==='checking')emailRecovery.value=false;
     if(result.state==='checking') emit('connected');
   } catch(e) {
     error.value=String(e?.message ?? e);
   } finally { busy.value=false; }
 }
-async function sendCode(){
+async function sendCode(forceEmail=false){
   if(busy.value||!leaseValid.value)return;
   await readSavedProfile();
   if(!profileReady.value){profileError.value='Complete and save Worker Profile in Settings first.';return;}
   const address=profile.value.email;
   const fields={email:address,profile:profile.value};
+  if(forceEmail)fields.force_email=true;
   if(askLease.value)fields.requested_lease={unit:unit.value,amount:amount.value,on_expiry:expiry.value};
   return run('request',fields);
 }
@@ -80,7 +84,7 @@ onMounted(()=>{
   void readSavedProfile();
   void run('status');
   approvalTimer=setInterval(()=>{
-    if(phase.value==='pending_approval' && (!error.value||retryable.value)) void run('approval');
+    if(['pending_approval','relink_requesting'].includes(phase.value) && (!error.value||retryable.value)) void run('approval');
     else if(!model.value && retryable.value) void run('status');
   },3000);
 });
@@ -98,7 +102,7 @@ onUnmounted(()=>clearInterval(approvalTimer));
     <p v-if="phase==='checking'&&!props.checking" class="note" role="status">{{copy.checking}}</p>
     <p v-else-if="model&&!confirmed" class="note" role="status">{{ copy[phase] }}</p>
     <p v-if="error" class="note" role="alert">{{ error }}</p>
-    <form v-if="canStart" class="fields" @submit.prevent="sendCode">
+    <form v-if="canStart" class="fields" @submit.prevent="sendCode(false)">
       <div class="row"><strong>Worker</strong><span>{{profile?.worker_name||'Profile not complete'}}</span></div>
       <div class="row"><strong>Operator</strong><span>{{profile?.operator_name||'Not set'}} · {{profile?.email||'Email not set'}}</span></div>
       <button class="secondary" type="button" @click="emit('edit-profile')">Edit Worker Profile in Settings</button>
@@ -114,7 +118,8 @@ onUnmounted(()=>clearInterval(approvalTimer));
         </template>
       </details>
       <div class="actions">
-        <button :disabled="busy||!leaseValid||!profileReady">{{ model.relink?'Send relink code':'Send verification code' }}</button>
+        <button v-if="!emailRecovery" :disabled="busy||!leaseValid||!profileReady">{{ model.relink?'Reconnect':'Send verification code' }}</button>
+        <button v-else type="button" :disabled="busy||!profileReady" @click="sendCode(true)">Verify email</button>
       </div>
     </form>
     <form v-if="phase==='code_sent'" class="fields" @submit.prevent="verify">

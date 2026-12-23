@@ -48,7 +48,7 @@ struct LeaseView {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Status {},
-    Request { email: String, profile: Profile, #[serde(default, skip_serializing_if = "Option::is_none")] requested_lease: Option<LeaseTerms> },
+    Request { email: String, profile: Profile, #[serde(default, skip_serializing_if = "Option::is_none")] requested_lease: Option<LeaseTerms>, #[serde(default, skip_serializing_if = "Option::is_none")] force_email: Option<bool> },
     Lease { lease: LeaseCommand },
     Verify { code: String },
     Approval {},
@@ -77,7 +77,7 @@ pub struct Status {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
-    NotLinked, Registered, CodeSent, PendingApproval, Checking, Rejected, Expired,
+    NotLinked, Registered, CodeSent, PendingApproval, RelinkRequesting, EmailReverificationRequired, Checking, Rejected, Expired,
     LocalAdminRequired, InvalidRequest, InvalidCode, InvalidEmail, CodeRejected,
     ServiceUnavailable, Busy, OtherEnrollmentPending, InvalidProfile, InvalidLease,
     LeaseView, LeaseUnavailable, LeaseConflict, RateLimited, AgreementsView, AgreementsUnavailable,

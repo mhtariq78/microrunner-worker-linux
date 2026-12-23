@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import secrets
 import runpy
 import socket
 import struct
@@ -61,7 +62,9 @@ def validate(req):
     if not isinstance(req, dict) or not isinstance(req.get("action"), str):
         raise Refused("invalid_request")
     fields = REQUEST_FIELDS.get(req["action"])
-    if set(req) != fields and not (req["action"] == "request" and set(req) in (fields | {"profile"}, fields | {"profile", "requested_lease"})):
+    if set(req) != fields and not (req["action"] == "request" and set(req)-{"force_email"} in (fields,fields | {"profile"}, fields | {"profile", "requested_lease"})):
+        raise Refused("invalid_request")
+    if "force_email" in req and (req["action"]!="request" or type(req["force_email"]) is not bool):
         raise Refused("invalid_request")
     if req["action"] == "agreement-save":
         if (req["service"] != "image-reducer" or type(req["opt_in"]) is not bool
@@ -348,15 +351,17 @@ def load_attempt(d, ident, now):
     if not raw or raw == b"{}":
         return None
     v = json.loads(raw)
-    if type(v) is not dict or set(v) != {"worker_id", "state", "stamp", "pending"}:
+    if type(v) is not dict or (set(v) != {"worker_id", "state", "stamp", "pending"} and
+            not (set(v)=={"worker_id","state","stamp","pending","email"} and v.get("state")=="relink_requesting")):
         raise Refused("service_unavailable")
     if v["worker_id"] != ident or type(v["stamp"]) is not int or v["stamp"] > now:
         raise Refused("service_unavailable")
     if not (v["state"] == "code_sent" and v["pending"] is None
-            or v["state"] == "pending_approval" and isinstance(v["pending"], str)
-            and re.fullmatch(r"[A-Za-z0-9_-]{43}", v["pending"])):
+            or v["state"] in ("pending_approval","relink_requesting") and isinstance(v["pending"], str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{43}", v["pending"])
+            and (v["state"]!="relink_requesting" or isinstance(v.get("email"),str) and len(v["email"])<=254)):
         raise Refused("service_unavailable")
-    return v if now - v["stamp"] < (APPROVAL_AGE if v["state"] == "pending_approval" else MAX_AGE) else None
+    return v if now - v["stamp"] < (APPROVAL_AGE if v["state"] in ("pending_approval","relink_requesting") else MAX_AGE) else None
 
 
 def save_attempt(d, v):
@@ -365,6 +370,68 @@ def save_attempt(d, v):
 
 def response(state, ident=None, relink=False):
     return {"state": state, "worker_id": ident, "relink": relink}
+
+
+def resume_relink_request(api,d,clock):
+    """Retry the same private commitment; no fresh code or token on a lost reply."""
+    with d.locked():
+        old=d.session()
+        if set(old)!={"worker_id","credential"}:
+            raise Refused("service_unavailable")
+        key=d.key();ident=enrolled_id(key);stamp=clock()
+        if old["worker_id"]!=ident:raise Refused("service_unavailable")
+        attempt=load_attempt(d,ident,stamp)
+        if not attempt or attempt["state"]!="relink_requesting":
+            return response(attempt["state"] if attempt else "registered",ident,True)
+        old,attempt=dict(old),dict(attempt)
+    try:
+        phase=api["request_relink"](key,attempt["email"],clock(),attempt["pending"],api["HTTPS"]())
+    except ValueError as exc:
+        if str(exc) not in ("Kamaji rejected the request (HTTP 403)","Kamaji rejected the request (HTTP 404)"):
+            raise
+        with d.locked():
+            if d.session()!=old or load_attempt(d,ident,clock())!=attempt:
+                return response("busy")
+            save_attempt(d,{})
+        return response("email_reverification_required",ident,True)
+    if phase not in ("pending_approval","approved"):
+        raise Refused("service_unavailable")
+    with d.locked():
+        if d.session()!=old or load_attempt(d,ident,clock())!=attempt:
+            return response("busy")
+        save_attempt(d,{"worker_id":ident,"state":"pending_approval","stamp":attempt["stamp"],"pending":attempt["pending"]})
+    return response("pending_approval",ident,True)
+
+
+def prepare_relink_request(api,d,req,clock):
+    if req.get("force_email") is True or not callable(api.get("request_relink")):
+        return None
+    with d.locked():
+        old=d.session()
+        if not old:return None
+        if set(old)!={"worker_id","credential"}:raise Refused("other_enrollment_pending")
+        key=d.key();ident=enrolled_id(key)
+        if old["worker_id"]!=ident:raise Refused("service_unavailable")
+        attempt=load_attempt(d,ident,clock())
+        if attempt and attempt["state"]!="relink_requesting":
+            return response(attempt["state"],ident,True)
+        old=dict(old)
+    if attempt:return resume_relink_request(api,d,clock)
+    email=req["email"].strip().lower()
+    if not api["is_match"](api["EMAIL"],email):raise Refused("invalid_email")
+    try:
+        if api["heartbeat"](old,api["HTTPS"]()) in ("checking","ready"):
+            return response("checking",ident,True)
+        raise Refused("service_unavailable")
+    except ValueError as exc:
+        if str(exc)!="Kamaji rejected the request (HTTP 403)":raise
+    with d.locked():
+        if d.session()!=old or load_attempt(d,ident,clock()) is not None:
+            return response("busy")
+        # Persist the private random token before sending any network request.
+        save_attempt(d,{"worker_id":ident,"state":"relink_requesting","stamp":clock(),
+                       "pending":secrets.token_urlsafe(32),"email":email})
+    return resume_relink_request(api,d,clock)
 
 
 def claim_pending(api, d, clock=lambda: int(time.time())):
@@ -391,10 +458,12 @@ def claim_pending(api, d, clock=lambda: int(time.time())):
         attempt = load_attempt(d, ident, stamp)
         if not attempt:
             return response("expired", ident, relink)
-        if attempt["state"] != "pending_approval":
+        if attempt["state"] not in ("pending_approval","relink_requesting"):
             return response("code_sent", ident, relink)
         old = dict(old)
         attempt = dict(attempt)
+    if attempt["state"]=="relink_requesting":
+        return resume_relink_request(api,d,clock)
     net = api["HTTPS"]()
     try:
         phase, candidate = api["approval"]({"worker_id": ident, "pending": attempt["pending"]}, net)
@@ -438,6 +507,9 @@ def process(api, d, req, clock=lambda: int(time.time())):
     now = clock()
     if action == "approval":
         return claim_pending(api, d, clock)
+    if action == "request":
+        prepared=prepare_relink_request(api,d,req,clock)
+        if prepared is not None:return prepared
     with d.locked():
         old = d.session()
         if old and set(old) != {"worker_id", "credential"}:

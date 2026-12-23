@@ -233,6 +233,46 @@ class Test(unittest.TestCase):
         self.assertEqual("checking",self.do("approval"))
         self.assertFalse(held)
 
+    def test_same_device_request_uses_private_commitment_path_no_code(self):
+        sent=[]
+        def relink(key,email,now,pending,net):
+            self.assertEqual(email,"user@test.local")
+            self.assertEqual(self.d.session(),OLD)
+            staged=json.loads(self.d.read(sut.PENDING))
+            self.assertEqual(staged["pending"],pending)
+            self.assertEqual(staged["state"],"relink_requesting")
+            sent.append(pending)
+            return "pending_approval"
+        self.net["request_relink"]=relink
+        self.assertEqual("pending_approval",self.do("request",email="user@test.local"))
+        self.assertEqual(self.sent,[])
+        self.assertEqual(len(sent),1)
+        self.phase="checking"
+        self.assertEqual("checking",self.do("approval"))
+        self.assertEqual(self.d.session(),NEW)
+
+    def test_lost_relink_response_retries_same_private_token(self):
+        sent=[]
+        def relink(key,email,now,pending,net):
+            sent.append(pending)
+            if len(sent)==1:raise OSError("lost response")
+            return "pending_approval"
+        self.net["request_relink"]=relink
+        with self.assertRaises(OSError):self.do("request",email="user@test.local")
+        self.assertEqual("relink_requesting",self.do("status"))
+        self.assertEqual("pending_approval",self.do("approval"))
+        self.assertEqual(sent[0],sent[1]);self.assertEqual(self.sent,[])
+        self.assertEqual(self.d.session(),OLD)
+
+    def test_email_reverification_is_explicit_and_never_silent_resend(self):
+        def refused(*_):raise ValueError("Kamaji rejected the request (HTTP 403)")
+        self.net["request_relink"]=refused
+        self.assertEqual("email_reverification_required",self.do("request",email="user@test.local"))
+        self.assertEqual(self.sent,[])
+        self.assertEqual(self.d.session(),OLD)
+        self.assertEqual("code_sent",self.do("request",email="user@test.local",force_email=True))
+        self.assertEqual(self.sent,["user@test.local"])
+
     def test_first_connect_can_create_key_but_not_session(self):
         self.d=Dir()
         self.assertEqual("not_linked",self.do("status"))

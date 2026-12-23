@@ -90,14 +90,14 @@ try {
   await page.getByLabel('Include a lease request').check();
   await page.getByLabel('Requested unit').selectOption('years');
   await page.getByLabel('Requested duration').fill('2');
-  await page.getByRole('button',{name:'Send relink code'}).click();
+  await page.getByRole('button',{name:'Reconnect'}).click();
   await page.getByRole('textbox',{name:'Verification code'}).fill('aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa');
   await page.getByRole('button',{name:'Verify code'}).click();
   await page.getByText('Waiting for Kamaji Admin approval.',{exact:false}).waitFor();
   await page.getByText('The Worker is checking in. Try again shortly.',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Check Kamaji approval'}).count(),0);
   await page.getByRole('heading',{name:'Kamaji enrollment'}).locator('..').getByText('Checking in',{exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Send relink code'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Reconnect'}).count(),0);
   assert.deepEqual(await page.evaluate(()=>window.enrollmentActions.filter(x=>!['lease','status'].includes(x))),['request','verify','approval','approval']);
   assert.equal(await page.getByText('Worker ID',{exact:true}).count(),0);
   const lease=page.getByRole('region',{name:'Enrollment lease'});
@@ -132,11 +132,42 @@ try {
   await page.getByRole('button',{name:'Refresh services',exact:true}).click();
   await page.getByText('Hosting agreements verified by Kamaji.',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
+  // New Kamaji contract: same verified identity requests approval directly;
+  // no verification-code UI or duplicate profile entry.
+  const v2=await browser.newPage({viewport:{width:592,height:408}});
+  await v2.addInitScript(({worker,runtime})=>{
+    window.isTauri=true;
+    const id='a'.repeat(27)+'97a65';let state='registered',actions=[];
+    window.v2Actions=actions;
+    window.__TAURI_INTERNALS__={invoke:async(name,args)=>{
+      if(name==='worker_command')return state==='checking'?{...worker,pairing:{linked:false},kamaji_checkin:{state:'checking',last_verified_epoch:Math.floor(Date.now()/1000)}}:worker;
+      if(name==='worker_runtime_settings')return runtime;
+      if(name==='worker_settings')return {doc:{profile:{worker_name:'Current Worker',operator_name:'Operator',email:'operator@test.local'},tunnels:[]},autosave:false,path:null};
+      if(name==='kamaji_enrollment'){
+        const cmd=args.command;
+        if(cmd.action==='lease')return {state:'lease_view',worker_id:id,relink:true,lease:{active:true,expires_at:1840932000,server_time:1838253600,revision:0,on_expiry:'relink',max_months:12,unit:'months',amount:6}};
+        actions.push(cmd.action);
+        if(cmd.action==='request'){if(cmd.profile?.worker_name!=='Current Worker')throw Error('Wrong saved profile');state='pending_approval';}
+        if(cmd.action==='approval')state='checking';
+        if(cmd.action==='verify')throw Error('Unexpected verification code');
+        return {state,worker_id:id,relink:true};
+      }
+      throw Error('Fixture unavailable');
+    }};
+  },workerFixture);
+  await v2.goto(url);
+  await v2.getByRole('button',{name:'Connection',exact:true}).click();
+  await v2.getByRole('button',{name:'Reconnect',exact:true}).click();
+  await v2.getByText('Waiting for Kamaji Admin approval.',{exact:false}).waitFor();
+  assert.equal(await v2.getByRole('textbox',{name:'Verification code'}).count(),0);
+  await v2.getByRole('heading',{name:'Kamaji enrollment'}).locator('..').getByText('Checking in',{exact:true}).waitFor();
+  assert.deepEqual(await v2.evaluate(()=>window.v2Actions.filter(x=>x!=='status')),['request','approval']);
+  await v2.close();
   const lan=await browser.newPage();
   await lan.goto(url);
   await lan.getByRole('button',{name:'Connection',exact:true}).click();
   assert.equal(await lan.getByRole('heading',{name:'Kamaji enrollment'}).count(),0);
-  assert.equal(await lan.getByRole('button',{name:'Send relink code'}).count(),0);
+  assert.equal(await lan.getByRole('button',{name:'Reconnect'}).count(),0);
   assert.equal(await lan.getByRole('textbox',{name:'Verification code'}).count(),0);
   console.log('NATIVE_CONNECTION_UI=PASS: email, pasted code, Admin approval, accepted check-in; LAN controls absent');
 } finally {
