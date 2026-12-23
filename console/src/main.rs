@@ -97,6 +97,7 @@ fn main() -> io::Result<()> {
             rest::serve_projection(microrunner_status_wire::projection::Projection::new(path.into(),parse_id(owner)?,parse_id(group)?)?)
         },
         [flag] if flag == "shell" => operator_window::open(),
+        [flag, args @ ..] if flag == "access" => operator_window::access(args),
         [flag] if flag == "url" => { operator_window::print_url(false); Ok(()) },
         [flag,quiet] if flag == "url" && quiet == "--quiet" => { operator_window::print_url(true); Ok(()) },
         [flag] if flag == "ui" => viewer::open(),
@@ -105,7 +106,7 @@ fn main() -> io::Result<()> {
             println!("MicroRunner-Linux {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Use shell, url, ui, ui-check, serve-ui, serve-https, --page PAGE, --version, or no arguments")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Use shell, url, access, ui, ui-check, serve-ui, serve-https, --page PAGE, --version, or no arguments")),
     }
 }
 

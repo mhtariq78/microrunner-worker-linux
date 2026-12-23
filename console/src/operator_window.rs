@@ -30,6 +30,33 @@ pub(crate) fn open() -> io::Result<()> {
     })
 }
 
+fn access_args(args:&[String])->bool {
+    match args {
+        [action] => matches!(action.as_str(),"pair"|"list"),
+        [action,device] => action=="revoke" && (12..=64).contains(&device.len()) &&
+            device.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)),
+        _=>false
+    }
+}
+
+pub(crate) fn access(args:&[String])->io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let terminal=std::fs::read_link("/proc/self/fd/0").ok();
+    if unsafe {libc::geteuid()}!=0 || !terminal.as_deref().is_some_and(local_vt) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Use sudo mr-worker access at the local Debian text console."));
+    }
+    if !access_args(args){return Err(io::Error::other("Use access pair, access list or access revoke DEVICE."))}
+    let path=Path::new("/usr/libexec/microrunner/worker-admin-access.py");
+    let meta=path.symlink_metadata()?;
+    if !meta.is_file()||meta.uid()!=0||meta.mode()&0o022!=0||path.canonicalize()?!=path {
+        return Err(io::Error::other("Untrusted installed pairing command."));
+    }
+    if !Command::new("/usr/bin/python3").args(["-I","-B"]).arg(path).args(args).status()?.success() {
+        return Err(io::Error::other("Local Worker access command did not complete."));
+    }
+    Ok(())
+}
+
 const HTTPS_UNIT: &str = "microrunner-worker-ui-https.service";
 const HTTPS_ENV: &str = "/etc/microrunner/https-ui/gateway.env";
 
@@ -83,6 +110,11 @@ mod tests {
         assert!(parse_endpoint(&format!("{good}MR_WORKER_HTTPS_HOSTNAME=duplicate.test")).is_none());
         assert!(parse_endpoint(&good.replace("192.168.5.2","8.8.8.8")).is_none());
         assert!(parse_endpoint(&good.replace("worker.local.test","$(command)")).is_none());
+    }
+    #[test] fn access_allows_only_explicit_device_actions() {
+        let args=|s:&str|s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for input in ["pair","list","revoke 0123456789ab"]{assert!(access_args(&args(input)))}
+        for input in ["","pair --force","revoke /etc/passwd","revoke DEADBEEF0123","ssh"]{assert!(!access_args(&args(input)))}
     }
     #[test] fn explicit_vt_start_reports_failure() {
         assert!(start_with(true,Some(Path::new("/dev/tty1")),||Ok(ExitStatus::from_raw(0))).is_ok());
