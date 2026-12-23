@@ -33,7 +33,7 @@ class AccessTest(unittest.TestCase):
             ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(root/"leaf.pem",root/"server.key")
             server=access.PrivatePairServer(("127.0.0.1",0),None,ctx,IPv4Network("127.0.0.0/8"))
             worker="1"*32
-            session=PairingSession(worker,"127.0.0.1",server.server_port,ca.public_bytes(serialization.Encoding.DER),lambda w,n:w==worker,store.issue)
+            session=PairingSession(worker,"127.0.0.1",server.server_port,ca.public_bytes(serialization.Encoding.DER),lambda w,n:w==worker,lambda der,stamp:store.issue(der,stamp,return_issuer=True))
             auth="127.0.0.1:"+str(server.server_port)
             server.RequestHandlerClass=access.handler_for(session,auth)
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -53,6 +53,7 @@ class AccessTest(unittest.TestCase):
                 self.assertEqual(post(None,{},"GET"),405)
                 self.assertEqual(calls,[])
                 result=verified_https_request(inv,req)
+                self.assertIn("issuer_pem",result)
                 self.assertEqual(result,verified_https_request(inv,req))
                 self.assertEqual(calls,["viewer"])
                 self.assertEqual((root/"operator-pins").read_text().splitlines(),[pin,result["fingerprint"]])

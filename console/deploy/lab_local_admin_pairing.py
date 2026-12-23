@@ -137,7 +137,7 @@ def verified_https_request(inv, request, now=None):
         if response.status!=200 or len(body)>MAX_BODY or response.headers.get_content_type()!="application/json":
             raise PermissionError("Pairing not accepted")
         result=json.loads(body)
-        if type(result) is not dict or set(result)!={"worker","certificate_pem","fingerprint"} or result["worker"]!=inv.worker:
+        if type(result) is not dict or set(result) not in ({"worker","certificate_pem","fingerprint"},{"worker","certificate_pem","fingerprint","issuer_pem"}) or result["worker"]!=inv.worker:
             raise ValueError("Invalid reviewed enrollment result")
         cert=x509.load_pem_x509_certificate(result["certificate_pem"].encode("ascii"))
         if cert.fingerprint(hashes.SHA256()).hex()!=result["fingerprint"]:
@@ -146,6 +146,11 @@ def verified_https_request(inv, request, now=None):
         public=lambda k:k.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
         if public(cert.public_key())!=public(csr.public_key()) or not cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value==x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]):
             raise ValueError("Certificate does not match reviewed client key")
+        if "issuer_pem" in result:
+            issuer=x509.load_pem_x509_certificate(result["issuer_pem"].encode("ascii"))
+            basic=issuer.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if not basic.ca or basic.path_length!=0:raise ValueError("Invalid client issuer")
+            cert.verify_directly_issued_by(issuer)
         return result
     finally:
         c.close()
@@ -193,16 +198,23 @@ class PairingSession:
                 raise PermissionError("Local administrator authorization expired")
             # No caller-defined certificate extensions are copied. Trusted signer
             # issues only a client credential for this verified public key.
-            cert=self.signer(der,now)
+            issued=self.signer(der,now)
+            cert,issuer=issued if isinstance(issued,tuple) and len(issued)==2 else (issued,None)
             req=x509.load_der_x509_csr(der)
             public=lambda k:k.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
             if public(cert.public_key())!=public(req.public_key()) or not cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value==x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]):
                 raise ValueError("Unsafe signer output")
-            self._csr=fingerprint
-            self._result={"worker":self.invitation.worker,
+            result={"worker":self.invitation.worker,
                 "certificate_pem":cert.public_bytes(serialization.Encoding.PEM).decode("ascii"),
                 "fingerprint":cert.fingerprint(hashes.SHA256()).hex()}
-            return dict(self._result)
+            if issuer is not None:
+                basic=issuer.extensions.get_extension_for_class(x509.BasicConstraints).value
+                if not basic.ca or basic.path_length!=0:raise ValueError("Invalid client issuer")
+                cert.verify_directly_issued_by(issuer)
+                result["issuer_pem"]=issuer.public_bytes(serialization.Encoding.PEM).decode("ascii")
+            self._csr=fingerprint
+            self._result=result
+            return dict(result)
 
     def revoke_invitation(self):
         with self._lock:self._revoked=True

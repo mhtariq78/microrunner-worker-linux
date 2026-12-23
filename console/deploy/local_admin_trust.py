@@ -127,7 +127,7 @@ class Store:
             except Exception as rollback:
                 raise RuntimeError("Viewer trust rollback not verified; use local console") from rollback
             raise RuntimeError("Viewer rejected trust update; previous access restored") from original
-    def issue(self,der,now,role="viewer"):
+    def issue(self,der,now,role="viewer",return_issuer=False):
         if role not in ("viewer","admin"):raise ValueError("Invalid explicit device role")
         with self.locked():
             old,pins,devices=self.read_state()
@@ -159,7 +159,7 @@ class Store:
             pin_raw=old["operator-pins"][0]
             pin_raw+=(b"" if pin_raw.endswith(b"\n") else b"\n")+pin.encode("ascii")+b"\n"
             self.apply(old,{"operator-ca.pem":bundle,"managed-admin-devices.json":json.dumps(devices,sort_keys=True,separators=(",",":")).encode()+b"\n","operator-pins":pin_raw})
-            return cert
+            return (cert,issuer) if return_issuer else cert
     def revoke(self,short):
         if not re.fullmatch(r"[a-f0-9]{12,64}",short):raise ValueError("Use device ID from the local list")
         with self.locked():

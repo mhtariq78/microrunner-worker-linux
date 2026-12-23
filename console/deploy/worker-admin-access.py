@@ -121,6 +121,8 @@ class PrivatePairServer(HTTPServer):
     def __init__(self,address,handler,context,subnet):
         self.context=context;self.subnet=subnet
         super().__init__(address,handler)
+    def handle_error(self,request,client_address):
+        pass # Never log an invitation or request details.
     def get_request(self):
         raw,addr=super().get_request()
         raw.settimeout(3)
@@ -196,7 +198,7 @@ def main():
     elif input("Pair one browser device for read-only Worker access (30 days)? Type PAIR: ").strip()!="PAIR":return
     management_id=sha256(b"microrunner-local-management-v1\0"+ca).hexdigest()[:32]
     until=int(time.time())+300
-    session=PairingSession(management_id,bind,BOOT_PORT,ca,lambda w,n:w==management_id and n<until,lambda der,now:store.issue(der,now,role))
+    session=PairingSession(management_id,bind,BOOT_PORT,ca,lambda w,n:w==management_id and n<until,lambda der,now:store.issue(der,now,role,return_issuer=True))
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(ROOT/"tls.crt",ROOT/"tls.key")
     server=PrivatePairServer((bind,BOOT_PORT),handler_for(session,f"{bind}:{BOOT_PORT}"),ctx,local_peer(bind));server.timeout=1
