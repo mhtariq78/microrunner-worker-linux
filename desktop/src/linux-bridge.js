@@ -18,6 +18,20 @@ export function closeNativeWindow() {
 const shared=import.meta.env.VITE_WORKER_UI_TRANSPORT==='shared';
 export const browserPreview = !native && !shared;
 
+
+// Dedicated draft-only transport, separate from enrollment/lease commands.
+export async function tunnelDraftCommand(command) {
+  if(!command||command.action!=='tunnel-drafts'||!['status','save','channels','remove'].includes(command.mode))throw new Error('Invalid tunnel draft request.');
+  const body=JSON.stringify(command);
+  if(new TextEncoder().encode(body).length>32000)throw new Error('Tunnel draft request exceeds the limit.');
+  if(native)return nativeInvoke('worker_tunnel_drafts',{command});
+  if(browserPreview||globalThis.location?.protocol!=='https:')throw new Error('Protected tunnel draft access unavailable.');
+  const response=await fetch('/api/v1/admin/tunnel-drafts',{method:'POST',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json','X-MR-Worker-Admin':'1',Accept:'application/json'},body});
+  if(!response.ok||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??''))throw new Error('Protected tunnel draft access unavailable.');
+  return response.json();
+}
+
 const readCommands = {
   worker_command: new Set(['snapshot','refresh','refresh_job_history']),
   worker_runtime_settings: new Set(['snapshot']),

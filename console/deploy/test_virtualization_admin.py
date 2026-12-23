@@ -25,6 +25,21 @@ class Virtualization(unittest.TestCase):
         out=mod.operate(self.root,command("disable",True),lambda:(None,"runtime unavailable"))
         self.assertFalse(out["opted_in"]);self.assertFalse((self.root/mod.MARK).exists())
         self.assertFalse(out["dispatch_enabled"])
+    def test_settings_share_optin_lock_and_cannot_mutate_enabled_runtime(self):
+        import runpy
+        resources=runpy.run_path(str(Path(__file__).with_name("virtualization-resource-settings.py")))
+        resources["measure"]=lambda _ : {"cpu_budget_threads":4,"memory_budget_mib":4096,"disk_budget_gib":30,"kvm_accessible":True}
+        p=lambda:(checks(),"fixture")
+        desired={"vcpu":2,"ram_mib":512,"disk_gib":4,"use_kvm":True,"graphics_3d":False}
+        cmd={"action":"virtualization","mode":"settings_save","expected_revision":0,"allocation":desired}
+        result=mod.operate(self.root,cmd,p,resources)
+        self.assertTrue(result["can_edit"]);self.assertEqual(result["revision"],1)
+        self.assertIsNone(mod.marker(self.root))
+        mod.operate(self.root,command("enable",False),p)
+        cmd["expected_revision"]=1
+        with self.assertRaises(PermissionError):mod.operate(self.root,cmd,p,resources)
+        result=mod.operate(self.root,{"action":"virtualization","mode":"settings_status"},p,resources)
+        self.assertFalse(result["can_edit"]);self.assertEqual(result["allocation"],desired)
     def test_existing_unknown_or_symbolic_marker_is_never_removed(self):
         other=self.root/"unrelated";other.write_text("untouched")
         (self.root/mod.MARK).symlink_to(other)

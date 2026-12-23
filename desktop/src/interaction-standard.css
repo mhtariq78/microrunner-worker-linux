@@ -95,3 +95,18 @@ main .network-view.tunnel-grid-view{flex:1 1 0;min-height:0;display:flex;flex-di
 .tunnel-row-actions{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;align-items:center}
 .tunnel-row-actions button{white-space:nowrap}
 .record-details-button{margin-top:3px;min-height:30px}
+/* Job history and performance use the same grid and contained detail dialog. */
+main.performance-workspace{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+main.performance-workspace>.performance-pane{flex:1 1 0;min-height:0;height:auto}
+.job-log-table th:first-child{width:27%}
+.job-log-table th:nth-child(2){width:29%}
+.job-log-table th:nth-child(3){width:25%}
+.job-log-table th:last-child{width:19%}
+.job-log-table td:last-child button{font-family:ui-monospace,Consolas,monospace;max-width:100%;min-width:0}
+.job-details{display:grid;gap:8px;margin:0}
+.job-details dt{font-weight:650;font-size:var(--ui-label)}
+.job-details dd{margin:2px 0 0;overflow-wrap:anywhere}
+.performance-list th:first-child{width:27%}
+.performance-list th:last-child{width:20%}
+.performance-list tbody th{position:static;background:var(--white);text-align:left}
+.performance-list tbody th button{overflow-wrap:anywhere;white-space:normal;min-width:0;max-width:100%;font-size:var(--ui-body)}

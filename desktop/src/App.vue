@@ -3,7 +3,7 @@ import {computed,onMounted,onUnmounted,ref,shallowRef,watch,nextTick} from 'vue'
 import {worker} from './worker-api.js';
 import {createTelemetrySeries} from './linux-telemetry.js';
 import {debianMemory} from './debian-service-memory.js';
-import {browserPreview,nativeDesktop,closeNativeWindow,localKamajiEnrollment} from './linux-bridge.js';
+import {browserPreview,nativeDesktop,closeNativeWindow,localKamajiEnrollment,tunnelDraftCommand} from './linux-bridge.js';
 import {groupCloudflareProfiles} from './call-routes.js';
 import {loadChannels,saveChannels,removeChannels,legacyChannels,channelHealth} from './channel-settings.js';
 import ChannelEditor from './ChannelEditor.vue';
@@ -16,6 +16,7 @@ import EnrollmentLease from './EnrollmentLease.vue';
 import KamajiLocalEnrollment from './KamajiLocalEnrollment.vue';
 import {connectionProfile,readyProfile} from './connection-profile.js';
 import ServiceRuntime from './ServiceRuntime.vue';
+import VmSettings from './VmSettings.vue';
 import ServiceLaneDetails from './ServiceLaneDetails.vue';
 import PrivateTestPreferences from './PrivateTestPreferences.vue';
 import brand from './assets/road-runner.png';
@@ -44,19 +45,21 @@ const paneMeta={
  About:['About','Product and installed build information.'],
 };
 const runtimePanel=ref(null);
-const settingsTabs=[{id:'profile',label:'Worker Profile'},{id:'system',label:'System Settings'}];
+const vmSettings=ref(null);
+const settingsTabs=[{id:'profile',label:'Worker Profile'},{id:'system',label:'System Settings'},{id:'vm',label:'Virtualization'}];
 const settingsPanel=ref('profile');
+function switchSettings(id){if(settingsPanel.value==='vm'&&id!=='vm'&&vmSettings.value?.dirty){vmSettings.value.showLeaveWarning();return false;}settingsPanel.value=id;return true;}
 function settingsTabKey(event,id){
- let pick;
+ const index=settingsTabs.findIndex(t=>t.id===id),last=settingsTabs.length-1;let pick;
  switch(event.key){
-  case 'ArrowLeft':case 'ArrowRight':pick=id==='profile'?'system':'profile';break;
+  case 'ArrowLeft':pick=settingsTabs[(index+last)%settingsTabs.length].id;break;
+  case 'ArrowRight':pick=settingsTabs[(index+1)%settingsTabs.length].id;break;
   case 'Home':pick='profile';break;
-  case 'End':pick='system';break;
+  case 'End':pick=settingsTabs[last].id;break;
   default:return;
  }
  event.preventDefault();
- settingsPanel.value=pick;
- document.getElementById('settings-tab-'+pick)?.focus();
+ if(switchSettings(pick))document.getElementById('settings-tab-'+pick)?.focus();
 }
 
 const navGroups=[{label:'WORKSPACE',items:tabs.slice(0,6)},{label:'OBSERVABILITY',items:tabs.slice(6,9)},{label:'PREFERENCES',items:tabs.slice(9)}];
@@ -128,26 +131,31 @@ const checkinLabel=computed(()=>{
  return Number.isNaN(parsed.getTime())?stamp:parsed.toLocaleString();
 });
 const connectionStatus=computed(()=>previewCheckin.value?.label ?? (linked.value?'Linked to Kamaji':value(snap.value?.pairing?.status,'Not linked')));
-const jobRows=computed(()=>{
+const jobStatus=ref('all'),jobRuntime=ref('all'),jobSort=ref('desc');
+const jobDialog=ref(null),jobDetail=ref(null);let jobOpener=null;
+const stampJob=n=>Number.isSafeInteger(n)?new Date(n*1000).toISOString().replace('.000Z','Z'):'';
+const allJobRows=computed(()=>{
  const native=snap.value?.jobs?.native_rows;
  if(Array.isArray(native)){
-  const filterText=filter.value.trim().toLowerCase();
   const label={success:"Verified success",failed:"Failed",timed_out:"Timed out",cancelled:"Cancelled",unconfirmed:"Unconfirmed result",running:"Running",queued:"Queued"};
   return native.map(r=>({id:r.job_id,service:r.service_id+" · "+r.runtime,status:label[r.outcome]??"Unknown",
-    time:new Date((r.finished_at??r.claimed_at??r.queued_at)*1000).toISOString().replace(".000Z","Z")}))
-    .filter(row=>!filterText||Object.values(row).join(" ").toLowerCase().includes(filterText));
+    time:stampJob(r.finished_at??r.claimed_at??r.queued_at),runtime:r.runtime,source:'Kamaji ledger',queued:stampJob(r.queued_at),assigned:stampJob(r.assigned_at),claimed:stampJob(r.claimed_at),finished:stampJob(r.finished_at),verified:r.verified===true}));
  }
- const lines=(snap.value?.jobs?.history??'').split(/\r?\n/), query=filter.value.trim().toLowerCase();
+ const lines=(snap.value?.jobs?.history??'').split(/\r?\n/);
  const rows=[];
  for(let i=0;i<lines.length;i++){
   const line=lines[i]; if(!line.trim()||/^  (Job|Site) /.test(line))continue;
   const id=/^  (Job|Site) /.test(lines[i+1]??'')?lines[++i].trim().split(' ')[1]:'';
-  if(query&&!String(line+' '+id).toLowerCase().includes(query))continue;
   const event=line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)  (.+?)  (.+)$/);
-  rows.push({time:event?.[1]??'',service:event?.[2]??'',status:event?.[3]??line,id});
+  rows.push({time:event?.[1]??'',service:event?.[2]??'',status:event?.[3]??line,id,source:'Local history',runtime:''});
  }
  return rows;
 });
+const jobStatuses=computed(()=>[...new Set(allJobRows.value.map(r=>r.status))].sort());
+const jobRuntimes=computed(()=>[...new Set(allJobRows.value.map(r=>r.runtime||'Not reported'))].sort());
+const jobRows=computed(()=>allJobRows.value.filter(r=>(jobStatus.value==='all'||r.status===jobStatus.value)&&(jobRuntime.value==='all'||(r.runtime||'Not reported')===jobRuntime.value)&&(!filter.value.trim()||[r.time,r.service,r.status,r.id,r.runtime].join(' ').toLowerCase().includes(filter.value.trim().toLowerCase()))).sort((a,b)=>(jobSort.value==='asc'?1:-1)*a.time.localeCompare(b.time)));
+function openJobDetails(row,event){jobDetail.value={...row};jobOpener=event.currentTarget;jobDialog.value?.showModal();}
+function closedJobDetails(){jobDetail.value=null;const e=jobOpener;jobOpener=null;if(e?.isConnected)e.focus();}
 const nativeRuns=computed(()=>{
  const rows=snap.value?.jobs?.native_rows;
  if(!Array.isArray(rows))return null;
@@ -299,9 +307,44 @@ watch([tab,agreementsConnected,busy,workerId,managementAccess],()=>{
  openAgreementRefresh=true;
  void refreshAgreements();
 });
+const draftRegistry=shallowRef(null),draftBusy=ref(false),draftMode=ref(false),draftRevision=ref(null);
+let draftRead=0;
+const canDraft=computed(()=>managementAccess.value&&draftRegistry.value?.can_manage_drafts===true);
+function acceptDraftView(value){
+ if(value?.schema!==1||!Number.isSafeInteger(value.revision)||value.revision<0||value.can_connect!==false||
+    typeof value.can_manage_drafts!=='boolean'||!Array.isArray(value.profiles)||value.profiles.length>8)throw new Error('Protected tunnel drafts unavailable.');
+ const rows=value.profiles.map(r=>{
+  if(!/^[a-f0-9]{32}$/.test(r.id)||!['cloudflare','tailscale_funnel'].includes(r.provider)||typeof r.description!=='string'||typeof r.endpoint!=='string'||r.state!=='Draft'||r.route_verified!==false||!Array.isArray(r.channels)||r.channels.length>16)throw new Error('Invalid draft profile.');
+  return {id:'draft:'+r.id,draft_id:r.id,draft:true,provider:r.provider,description:r.description,endpoint:r.endpoint,channels:r.channels.map(c=>({name:c.name,service:c.service,url:c.url})),credential_configured:r.credential_configured===true};
+ });
+ if(new Set(rows.map(r=>r.id)).size!==rows.length)throw new Error('Duplicate profile.');
+ draftRegistry.value={revision:value.revision,can_manage_drafts:value.can_manage_drafts,profiles:rows};
+}
+async function refreshDrafts(){
+ if(browserPreview||draftBusy.value)return;
+ const ticket=++draftRead;
+ try{const result=await tunnelDraftCommand({action:'tunnel-drafts',mode:'status'});if(ticket===draftRead)acceptDraftView(result);}
+ catch{if(ticket===draftRead)draftRegistry.value=null;}
+}
+async function mutateDraft(command,expected){
+ if(!canDraft.value||draftBusy.value||!Number.isSafeInteger(expected)||expected!==draftRegistry.value.revision){profileOutcome.value='Drafts changed. Refresh and reopen the form.';return false;}
+ draftBusy.value=true;draftRead++;profileOutcome.value='';
+ try{
+  const result=await tunnelDraftCommand({action:'tunnel-drafts',...command,expected_revision:expected});
+  if(result?.revision!==expected+1)throw new Error('Draft change not confirmed.');
+  acceptDraftView(result);
+  profileOutcome.value='Draft saved on this Worker; no routes published.';
+  return true;
+ }catch{profileOutcome.value='Draft change not confirmed. Refresh the list and review.';return false;}
+ finally{draftBusy.value=false;}
+}
+watch(tab,next=>{if(next==='Tunnels')void refreshDrafts();});
+watch(remoteAdmin,(now,old)=>{if(old&&!now&&tab.value==='Tunnels'){profileDialog.value?.close();removeProfileDialog.value?.close();channelEditor.value?.close();void refreshDrafts();}});
+const canEditProfile=row=>!!row&&(row.draft?canDraft.value&&!draftBusy.value:allow('tunnel_profiles')&&!ownActive(row));
+const canNewProfile=computed(()=>canDraft.value&&!draftBusy.value||allow('tunnel_profiles'));
 const listedProfiles=computed(()=>(snap.value?.network?.profiles ?? []).filter(p=>p.provider===provider.value));
 const cfProfiles=computed(()=>groupCloudflareProfiles((snap.value?.network?.profiles ?? []).filter(p=>p.provider==='cloudflare'),cfRuntime.value?.profile_id));
-const profileRows=computed(()=>provider.value==='cloudflare'?cfProfiles.value.profiles:listedProfiles.value);
+const profileRows=computed(()=>[...(provider.value==='cloudflare'?cfProfiles.value.profiles:listedProfiles.value),...(draftRegistry.value?.profiles??[]).filter(row=>row.provider===provider.value)]);
 const filteredProfiles=computed(()=>profileRows.value.filter(row=>[row.description,row.endpoint,rowState(row)].join(' ').toLowerCase().includes(profileSearch.value.trim().toLowerCase())).sort((a,b)=>(profileSort.value==='asc'?1:-1)*String(a.description).localeCompare(String(b.description))));
 const cfGroup=computed(()=>cfProfiles.value.primary);
 const groupRuntime=computed(()=>cfGroup.value?ownRuntime(cfGroup.value):null);
@@ -318,6 +361,7 @@ watch(()=>selectedChannelProfile.value?.id,(id,old)=>{if(old&&id!==old)channelEd
 
 const channelKey=(provider,id)=>provider+':'+id;
 function channelsFor(row){
+ if(row.draft)return row.channels;
  void channelVersion.value;
  const fallback=legacyChannels(snap.value?.network?.profiles??[],cfGroup.value?.id,row.id);
  return loadChannels(window.localStorage,channelKey(row.provider,row.id),fallback);
@@ -336,13 +380,15 @@ function applySettingsChannels(doc){
 }
 
 function routeFacts(row,channel){
+ if(row.draft)return ['Draft · No route published or verified'];
  const network=snap.value?.network;
  return channelHealth(channel,{managed:row.provider==='cloudflare'&&cfGroup.value?.id===row.id,running:ownRuntime(row)?.running===true,
   reports:network?.streaming_routes,acknowledged:network?.streaming_reported===true,customerRoutes:network?.customer_routes,
   privateMode:network?.managed_call_runtime==='private_running'});
 }
-function persistChannels(row,items){
+async function persistChannels(row,items,expected){
  if(!row || !canMutateChannels.value || row.id!==selectedChannelProfile.value?.id || row.provider!==provider.value)return false;
+ if(row.draft)return mutateDraft({mode:'channels',profile_id:row.draft_id,channels:items},expected);
  try {
   saveChannels(window.localStorage,channelKey(row.provider,row.id),items);
   channelVersion.value++;
@@ -358,18 +404,19 @@ const providerTransition=computed(()=>[cfRuntime.value,tsRuntime.value].some(sta
 const channelLock=computed(()=>{
  if(networkView.value!=='Saved profiles'||profileEditing.value)return 'Finish or cancel the profile form to change channels.';
  if(!selectedChannelProfile.value)return 'Save a tunnel profile before adding channels.';
+ if(selectedChannelProfile.value.draft)return canDraft.value?'':'Draft changes require an approved Admin.';
  if(providerTransition.value||lifecycleConfirm.value)return 'Stop all connections and wait for them to settle before changing channels.';
  if(!allow('tunnel_profiles'))return 'Channel changes are temporarily unavailable.';
  return '';
 });
 const canMutateChannels=computed(()=>!channelLock.value);
 const activeConnections=computed(()=>[tsRuntime.value,cfRuntime.value].filter(runtime=>runtime?.running===true).length);
-const canEnrollUnbound=computed(()=>allow('embedded_tailscale')&&linked.value&&!tsRuntime.value?.running&&!tsRuntime.value?.startup_pending&&!profileRows.value.length);
+const canEnrollUnbound=computed(()=>allow('embedded_tailscale')&&linked.value&&!tsRuntime.value?.running&&!tsRuntime.value?.startup_pending&&!profileRows.value.some(row=>!row.draft));
 const runtimeFor=(row)=>row.provider==='cloudflare'?cfRuntime.value:tsRuntime.value;
-const ownRuntime=(row)=>runtimeFor(row)?.profile_id===row.id ? runtimeFor(row):null;
+const ownRuntime=(row)=>!row.draft&&runtimeFor(row)?.profile_id===row.id ? runtimeFor(row):null;
 const ownActive=(row)=>ownRuntime(row)?.running===true || ownRuntime(row)?.retrying===true;
 const funnelOrigin=(row)=>/^https:\/\/[a-z0-9.-]+\.ts\.net$/.test(row.endpoint);
-const canConnect=(row)=>linked.value&&!runtimeFor(row)?.running&&!runtimeFor(row)?.retrying&&(row.provider==='cloudflare'?allow('cloudflare_connector'):allow('embedded_tailscale')&&funnelOrigin(row)&&!tsRuntime.value?.startup_pending);
+const canConnect=(row)=>!row.draft&&linked.value&&!runtimeFor(row)?.running&&!runtimeFor(row)?.retrying&&(row.provider==='cloudflare'?allow('cloudflare_connector'):allow('embedded_tailscale')&&funnelOrigin(row)&&!tsRuntime.value?.startup_pending);
 function clearLifecycle(){lifecycleConfirm.value='';chosenConnector.value=null;}
 function closeLifecycle(){lifecycleDialog.value?.close();}
 function confirmProfile(action,id=null){
@@ -379,6 +426,7 @@ function confirmProfile(action,id=null){
 }
 const confirmLabel=computed(()=>profileRows.value.find(row=>row.id===chosenConnector.value)?.description);
 function rowState(row){
+ if(row.draft)return 'Draft · Not connected';
  const state=ownRuntime(row);
  if(row.provider==='tailscale_funnel'&&!funnelOrigin(row))return 'Use the node HTTPS address on port 443';
  if(state?.retrying)return 'Reconnecting';
@@ -514,11 +562,11 @@ async function refreshLocalNetwork(){
 }
 watch(tab,next=>{networkReadGeneration++;networkLoading.value=false;networkSnapshot.value=null;if(next==='Network'&&!browserPreview)void refreshLocalNetwork();});
 function sendPair(){ if(!allow('pairing'))return; const v=code.value.trim(); code.value=''; return run(()=>worker.verifyPairingCode(v)); }
-function resetProfile(){profileId.value=null;description.value='';endpoint.value='';providerEntry.value='';removeCandidate.value=null;}
+function resetProfile(){draftMode.value=false;draftRevision.value=null;profileId.value=null;description.value='';endpoint.value='';providerEntry.value='';removeCandidate.value=null;}
 function changeProvider(){profileDialog.value?.close();removeProfileDialog.value?.close();resetProfile();channelProfileId.value=null;networkView.value='Saved profiles';profileOutcome.value='';profileSearch.value='';clearLifecycle();}
 function editProfile(row,event){
- if(!allow('tunnel_profiles')||profileEditing.value)return;
- resetProfile();profileOutcome.value='';profileOpener=event?.currentTarget??null;
+ if((row?!canEditProfile(row):!canNewProfile.value)||profileEditing.value)return;
+ resetProfile();draftMode.value=row?row.draft===true:canDraft.value;draftRevision.value=draftMode.value?draftRegistry.value.revision:null;profileOutcome.value='';profileOpener=event?.currentTarget??null;
  if(row){profileId.value=row.id;description.value=row.description;endpoint.value=row.endpoint;}
  profileEditing.value=true;profileDialog.value?.showModal();
 }
@@ -527,25 +575,39 @@ function closedProfile(){
  const opener=profileOpener;profileOpener=null;if(opener?.isConnected)opener.focus();
 }
 function requestRemoveProfile(row,event){
- if(!allow('tunnel_profiles')||providerTransition.value||lifecycleConfirm.value)return;
- removeCandidate.value=row;removeProfileOpener=event.currentTarget;removeProfileDialog.value?.showModal();
+ if(!canEditProfile(row)||(!row.draft&&(providerTransition.value||lifecycleConfirm.value)))return;
+ draftRevision.value=row.draft?draftRegistry.value.revision:null;removeCandidate.value=row;removeProfileOpener=event.currentTarget;removeProfileDialog.value?.showModal();
 }
 function closedRemoveProfile(){removeCandidate.value=null;const opener=removeProfileOpener;removeProfileOpener=null;if(opener?.isConnected)opener.focus();}
 async function saveProfile(){
- if(!allow('tunnel_profiles'))return;
+ if(draftMode.value?!canDraft.value:!allow('tunnel_profiles'))return;
  const active=provider.value;
  const editing=profileId.value;
  const oldIds=new Set(listedProfiles.value.map(p=>p.id));
  const entry=providerEntry.value.trim();providerEntry.value='';
  const data={provider:active,description:description.value.trim(),endpoint:endpoint.value.trim(),...(profileId.value?{profile_id:profileId.value}:{}),...(active==='cloudflare' && entry?{provider_entry:entry}:{})};
  profileOutcome.value='';
+ if(draftMode.value){
+  const draft=editing?draftRegistry.value?.profiles.find(r=>r.id===editing):null;
+  if(editing&&!draft)return;
+  const {profile_id,...fields}=data;
+  if(await mutateDraft({mode:'save',...fields,...(draft?{profile_id:draft.draft_id}:{})},draftRevision.value)){
+    profileDialog.value?.close();resetProfile();networkView.value='Saved profiles';
+  }
+  return;
+ }
  if(await run(()=>worker.saveTunnelProfile(data))){
   channelProfileId.value=editing??listedProfiles.value.find(p=>!oldIds.has(p.id))?.id??null;
   profileDialog.value?.close();resetProfile();profileOutcome.value='Connection saved. This does not verify the routes.';networkView.value='Saved profiles';
  }
 }
 async function removeProfile(){
- if(!removeCandidate.value||!allow('tunnel_profiles')||providerTransition.value||lifecycleConfirm.value)return;
+ if(!removeCandidate.value||!canEditProfile(removeCandidate.value))return;
+ if(removeCandidate.value.draft){
+   if(await mutateDraft({mode:'remove',profile_id:removeCandidate.value.draft_id},draftRevision.value)){removeProfileDialog.value?.close();resetProfile();profileOutcome.value='Draft removed.';}
+   return;
+ }
+ if(providerTransition.value||lifecycleConfirm.value)return;
  const id=removeCandidate.value.id;profileOutcome.value='';
  if(await run(()=>worker.removeTunnelProfile(provider.value,id))){try{removeChannels(window.localStorage,channelKey(provider.value,id));}catch{} channelVersion.value++;removeProfileDialog.value?.close();resetProfile();profileOutcome.value='Profile removed on this device.';}
 }
@@ -556,7 +618,7 @@ async function confirmClose(){
  closeDialog.value?.close();
  try{await closeNativeWindow();}catch(e){error.value=String(e?.message??e);}
 }
-function switchTab(name){tab.value=name;code.value='';providerEntry.value='';removeCandidate.value=null;closeLifecycle();}
+function switchTab(name){if(tab.value==='Settings'&&settingsPanel.value==='vm'&&name!=='Settings'&&vmSettings.value?.dirty){vmSettings.value.showLeaveWarning();return;}tab.value=name;code.value='';providerEntry.value='';removeCandidate.value=null;closeLifecycle();}
 let timer;onMounted(()=>{run(worker.snapshot);void readLocalIdentity();void readRemoteAccess();timer=setInterval(()=>{run(worker.snapshot,true);void readAgreementRuntime()},5000);});
 let accessTimer;onMounted(()=>{if(!nativeDesktop&&!browserPreview)accessTimer=setInterval(readRemoteAccess,30000);});
 onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(leaseTimer);});
@@ -582,12 +644,12 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
    <HeaderAction v-if="tab==='Pairing'&&linked&&!nativeDesktop" label="Check connection" :disabled="busy||snap?.pairing?.busy" @click="run(worker.refresh)"/>
    <HeaderAction v-if="tab==='Services & agreement'" label="Refresh services" :disabled="!canRefreshServices" @click="refreshAgreements"/>
    <HeaderAction v-if="tab==='Jobs & history'&&(cap('jobs')||jobRows.length)" label="Refresh job history" :disabled="busy" @click="run(worker.refreshJobHistory)"/>
-   <label v-if="tab==='Jobs & history'&&(cap('jobs')||jobRows.length||filter)" class="job-filter"><span class="sr-only">Filter jobs</span><input v-model="filter" type="search" placeholder="Filter jobs"></label>
    <HeaderAction v-if="tab==='Health & diagnostics'" label="Refresh health" :disabled="busy" @click="run(worker.refresh)"/>
    <HeaderAction v-if="tab==='Runtime'" label="Refresh runtime status" :disabled="!runtimePanel||runtimePanel.busy" @click="runtimePanel.refresh()"/>
    <template v-if="tab==='Tunnels'">
 
     <HeaderAction v-if="networkView==='Connection'" label="Check registration" :disabled="!allow('tunnel_status')" @click="run(worker.refreshTunnel)"/>
+    <HeaderAction v-else label="Refresh tunnel profiles" :disabled="draftBusy||busy" @click="refreshDrafts();run(worker.refresh)"/>
    </template>
    <div class="sync-state" role="status"><span class="connection-dot" :class="{connected:!!snap&&!snapshotStale}"></span>{{busy?'Working…':refreshing?'Syncing…':snapshotStale?'No fresh update; last '+updatedLabel:snap?'Updated '+updatedLabel:'Waiting for worker'}}</div>
   </div>
@@ -606,7 +668,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
   </form>
  </dialog>
 <p v-if="browserPreview" class="note" role="status">Local UI preview · recorded diagnostics · no Kamaji connection</p>
-<main :class="{'job-history-workspace':tab==='Jobs & history','agreement-workspace':tab==='Services & agreement','tunnel-workspace':tab==='Tunnels'&&networkView==='Saved profiles'}" id="worker-content" tabindex="-1" aria-labelledby="worker-section-title" :aria-busy="busy">
+<main :class="{'job-history-workspace':tab==='Jobs & history','agreement-workspace':tab==='Services & agreement','performance-workspace':tab==='Service Performance','tunnel-workspace':tab==='Tunnels'&&networkView==='Saved profiles'}" id="worker-content" tabindex="-1" aria-labelledby="worker-section-title" :aria-busy="busy">
 
 <section v-if="tab==='Overview'" class="overview-panel">
  <div class="metric-grid">
@@ -813,7 +875,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
   <GridToolbar label="Filter tunnel profiles">
    <label class="search-field"><span>Search profiles</span><input v-model="profileSearch" type="search" placeholder="Name, endpoint or status"></label>
    <label><span>Provider</span><select v-model="provider" @change="changeProvider"><option value="tailscale_funnel">Tailscale Funnel</option><option value="cloudflare">Cloudflare Tunnel</option></select></label>
-   <template #actions><button type="button" :disabled="!allow('tunnel_profiles')" @click="editProfile(null,$event)">New profile</button></template>
+   <template #actions><button type="button" :disabled="!canNewProfile" @click="editProfile(null,$event)">New profile</button></template>
   </GridToolbar>
   <StandardGrid label="Saved tunnel profiles">
    <table class="standard-grid-table tunnel-table">
@@ -830,48 +892,48 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
       </td>
       <td><div class="tunnel-row-actions">
        <button type="button" class="secondary" @click="openChannels(row,$event)" :aria-label="'Channels for '+row.description">Channels ({{channelsFor(row).length}})</button>
-       <button class="secondary" :disabled="!allow('tunnel_profiles')||ownActive(row)" type="button" @click="editProfile(row,$event)">Edit</button>
-       <button v-if="!ownActive(row)" type="button" :disabled="!canConnect(row)" @click="confirmProfile(row.provider==='cloudflare'?'cloudflare':'tailscale',row.id)">Connect</button>
-       <button v-if="!ownActive(row)&&row.provider==='tailscale_funnel'" type="button" :disabled="!canConnect(row)" title="Connect and publish only the isolated public proof once the node is approved" @click="run(()=>worker.startTailscale(row.id,true))">Connect &amp; publish proof</button>
+       <button class="secondary" :disabled="!canEditProfile(row)" type="button" @click="editProfile(row,$event)">Edit</button>
+       <button v-if="!row.draft&&!ownActive(row)" type="button" :disabled="!canConnect(row)" @click="confirmProfile(row.provider==='cloudflare'?'cloudflare':'tailscale',row.id)">Connect</button>
+       <button v-if="!row.draft&&!ownActive(row)&&row.provider==='tailscale_funnel'" type="button" :disabled="!canConnect(row)" title="Connect and publish only the isolated public proof once the node is approved" @click="run(()=>worker.startTailscale(row.id,true))">Connect &amp; publish proof</button>
        <template v-if="ownActive(row)&&row.provider==='tailscale_funnel'">
         <button v-if="tsRuntime?.approval_available" type="button" class="secondary" :disabled="!allow('embedded_tailscale')" @click="run(()=>worker.approvalTailscale(row.id))">Approve device</button>
         <button v-if="tsRuntime?.publish_available" type="button" class="secondary" :disabled="!allow('embedded_tailscale')" @click="confirmProfile('publish',row.id)">Publish proof</button>
        </template>
        <button v-if="ownActive(row)" class="secondary" type="button" :disabled="busy" @click="run(()=>row.provider==='cloudflare'?worker.stopCloudflare(row.id):worker.stopTailscale(row.id))">Stop</button>
        <button v-if="cfGroup?.id===row.id" type="button" class="secondary" @click="switchTab('Health & diagnostics')">Diagnostics</button>
-       <button class="secondary danger" :disabled="!allow('tunnel_profiles')||providerTransition||lifecycleConfirm" type="button" @click="requestRemoveProfile(row,$event)">Remove</button>
+       <button class="secondary danger" :disabled="!canEditProfile(row)||(!row.draft&&(providerTransition||lifecycleConfirm))" type="button" @click="requestRemoveProfile(row,$event)">Remove</button>
       </div></td>
      </tr>
     </tbody>
    </table>
   </StandardGrid>
-  <GridFooter label="Tunnel profile status">{{filteredProfiles.length}} of {{profileRows.length}} profiles <template v-if="!cap('tunnel_profiles')">· Management unavailable</template><template v-if="profileOutcome"> · {{profileOutcome}}</template></GridFooter>
+  <GridFooter label="Tunnel profile status">{{filteredProfiles.length}} of {{profileRows.length}} profiles <template v-if="!cap('tunnel_profiles')&&!canDraft">· Management unavailable</template><template v-if="profileOutcome"> · {{profileOutcome}}</template></GridFooter>
  <ChannelEditor ref="channelEditor"
   :profile="selectedChannelProfile"
   :rows="selectedChannelProfile?channelsFor(selectedChannelProfile):[]"
   :lock="channelLock"
   :facts="selectedChannelProfile?channel=>routeFacts(selectedChannelProfile,channel):undefined"
-  :persist="items=>persistChannels(selectedChannelProfile,items)" />
+  :revision="selectedChannelProfile?.draft?draftRegistry?.revision:undefined" :persist="(items,expected)=>persistChannels(selectedChannelProfile,items,expected)" />
  <div v-if="provider==='tailscale_funnel'&&tsRuntime?.error_phase&&!tsRuntime?.profile_id" class="note" role="status">{{tsRuntime.status}}</div>
  </div>
  <Teleport to="body">
-  <dialog ref="profileDialog" class="record-modal" aria-labelledby="profile-form-title" @close="closedProfile">
-   <header><h3 id="profile-form-title">{{profileId?'Edit profile':'New profile'}}</h3><button type="button" class="secondary" @click="profileDialog.close()">Close</button></header>
+  <dialog ref="profileDialog" class="record-modal" aria-labelledby="profile-form-title" @close="closedProfile" @cancel="draftBusy&&$event.preventDefault()">
+   <header><h3 id="profile-form-title">{{profileId?'Edit profile':'New profile'}}</h3><button type="button" class="secondary" :disabled="draftBusy" @click="profileDialog.close()">Close</button></header>
    <div class="record-modal-body">
     <form id="tunnel-profile-form" class="modal-form" @submit.prevent="saveProfile">
      <label><span>Profile name</span><input v-model="description" maxlength="64" required></label>
      <label><span>Public HTTPS endpoint</span><input v-model="endpoint" type="url" maxlength="256" placeholder="https://mr-worker.yourdomain.com" required></label>
-     <label v-if="cloudflareSetup"><span>Tunnel token or setup command</span><input v-model="providerEntry" type="password" maxlength="4200" autocomplete="off" spellcheck="false" autocapitalize="off" :required="!profileId"><small class="note">{{profileId?'Leave blank to keep the saved token.':'Paste the token or copied cloudflared setup command; it is never executed.'}}</small></label>
+     <label v-if="cloudflareSetup"><span>Tunnel token or setup command</span><input v-model="providerEntry" type="password" maxlength="4200" autocomplete="off" spellcheck="false" autocapitalize="off" :required="!profileId&&!draftMode"><small class="note">{{profileId?'Leave blank to keep the saved token.':'Paste the token or copied cloudflared setup command; it is never executed.'}}</small></label>
      <p v-if="cloudflareSetup" class="note">Use only the dedicated Worker endpoint as the origin, never an admin panel or unrelated service.</p>
-     <p v-if="error" class="note" role="alert">{{error}}</p>
+     <p v-if="draftMode" class="note">Saved as a protected draft. It will not connect or publish routes.</p><p v-if="profileOutcome||error" class="note" role="alert">{{profileOutcome||error}}</p>
     </form>
    </div>
-   <footer><span class="note">Manage channels after saving the profile.</span><div class="grid-actions"><button type="button" class="secondary" @click="profileDialog.close()">Cancel</button><button type="submit" form="tunnel-profile-form" :disabled="!allow('tunnel_profiles')">Save</button></div></footer>
+   <footer><span class="note">Manage channels after saving the profile.</span><div class="grid-actions"><button type="button" class="secondary" :disabled="draftBusy" @click="profileDialog.close()">Cancel</button><button type="submit" form="tunnel-profile-form" :disabled="draftMode?(!canDraft||draftBusy):!allow('tunnel_profiles')">Save</button></div></footer>
   </dialog>
-  <dialog ref="removeProfileDialog" class="record-modal" aria-labelledby="remove-profile-title" @close="closedRemoveProfile">
+  <dialog ref="removeProfileDialog" class="record-modal" aria-labelledby="remove-profile-title" @close="closedRemoveProfile" @cancel="draftBusy&&$event.preventDefault()">
    <header><h3 id="remove-profile-title">Remove local tunnel profile?</h3></header>
-   <div class="record-modal-body"><p>Remove <strong>{{removeCandidate?.description}}</strong> from this device? This cannot be undone.</p></div>
-   <footer><span class="note">Only this profile is affected.</span><div class="grid-actions"><button type="button" class="secondary" @click="removeProfileDialog.close()">Cancel</button><button type="button" class="danger" :disabled="!allow('tunnel_profiles')||providerTransition||lifecycleConfirm" @click="removeProfile">Remove</button></div></footer>
+   <div class="record-modal-body"><p>Remove <strong>{{removeCandidate?.description}}</strong> from this device? This cannot be undone.</p><p v-if="profileOutcome" role="alert">{{profileOutcome}}</p></div>
+   <footer><span class="note">Only this profile is affected.</span><div class="grid-actions"><button type="button" class="secondary" :disabled="draftBusy" @click="removeProfileDialog.close()">Cancel</button><button type="button" class="danger" :disabled="!canEditProfile(removeCandidate)||(!removeCandidate?.draft&&(providerTransition||lifecycleConfirm))" @click="removeProfile">Remove</button></div></footer>
   </dialog>
  </Teleport>
  <Teleport to="body">
@@ -893,16 +955,18 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
    <button type="button" class="secondary" title="Private Kamaji test grant required; text only" :disabled="!allow('jobs')||!linked||snap?.jobs?.busy" @click="run(()=>worker.startJob('private_chat'))">Text chat pilot</button>
   </div>
  </div>
- <div class="job-log-grid" tabindex="0" role="region" aria-label="Scrollable job history">
-  <table class="job-log-table" aria-label="Job history events">
-   <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Job / site ID</th></tr></thead>
+ <GridToolbar label="Filter job history"><label class="search-field"><span>Filter jobs</span><input v-model="filter" type="search" placeholder="Job ID, service or status"></label><label><span>Status</span><select v-model="jobStatus"><option value="all">All statuses</option><option v-for="state in jobStatuses" :key="state">{{state}}</option></select></label><label><span>Runtime</span><select v-model="jobRuntime"><option value="all">All runtimes</option><option v-for="runtime in jobRuntimes" :key="runtime">{{runtime}}</option></select></label><template #actions><button v-if="filter||jobStatus!=='all'||jobRuntime!=='all'" type="button" class="secondary" @click="filter='';jobStatus='all';jobRuntime='all'">Clear</button></template></GridToolbar>
+ <StandardGrid class="job-log-grid" label="Scrollable job history">
+  <table class="standard-grid-table job-log-table" aria-label="Job history events">
+   <thead><tr><th scope="col" :aria-sort="jobSort==='asc'?'ascending':'descending'"><button type="button" @click="jobSort=jobSort==='asc'?'desc':'asc'">Time (UTC) {{jobSort==='asc'?'↑':'↓'}}</button></th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Job / site ID</th></tr></thead>
    <tbody>
-    <tr v-for="(entry,index) in jobRows" :key="index" class="job-log-row"><td><time v-if="entry.time" :datetime="entry.time">{{entry.time.replace('T',' ').slice(0,-1)}}</time><template v-else>â€”</template></td><td>{{entry.service||'â€”'}}</td><td>{{entry.status}}</td><td>{{entry.id||'â€”'}}</td></tr>
+    <tr v-for="(entry,index) in jobRows" :key="index" class="job-log-row"><td><time v-if="entry.time" :datetime="entry.time">{{entry.time.replace('T',' ').slice(0,-1)}}</time><template v-else>—</template></td><td>{{entry.service||'—'}}</td><td>{{entry.status}}</td><td><button class="secondary record-details-button" type="button" :aria-label="'Details for job '+(entry.id||entry.status)" @click="openJobDetails(entry,$event)">{{entry.id?entry.id.slice(0,8)+'…':'Details'}}</button></td></tr>
     <tr v-if="!jobRows.length"><td colspan="4">{{snap?.jobs?.known||cap('jobs')||filter?'No reported jobs match this filter.':'Live job history is not available in this build.'}}</td></tr>
    </tbody>
   </table>
- </div>
- <p class="note" role="status">{{snap?.jobs?.status}}</p>
+ </StandardGrid>
+ <GridFooter label="Job history status">{{jobRows.length}} of {{allJobRows.length}} records · {{snap?.jobs?.status??'History may be unavailable'}}</GridFooter>
+ <Teleport to="body"><dialog ref="jobDialog" class="record-modal" aria-labelledby="job-detail-title" @close="closedJobDetails"><header><h3 id="job-detail-title">Job details</h3><button type="button" class="secondary" @click="jobDialog.close()">Close</button></header><div v-if="jobDetail" class="record-modal-body"><dl class="job-details"><div><dt>Job ID</dt><dd>{{jobDetail.id||'Not recorded'}}</dd></div><div><dt>Service</dt><dd>{{jobDetail.service||'Not recorded'}}</dd></div><div><dt>Status</dt><dd>{{jobDetail.status}}</dd></div><div><dt>Source</dt><dd>{{jobDetail.source}}</dd></div><div><dt>Runtime</dt><dd>{{jobDetail.runtime||'Not recorded'}}</dd></div><div><dt>Queued / assigned</dt><dd>{{jobDetail.queued||'Not recorded'}} / {{jobDetail.assigned||'Not recorded'}}</dd></div><div><dt>Claimed / finished</dt><dd>{{jobDetail.claimed||'Not recorded'}} / {{jobDetail.finished||'Not recorded'}}</dd></div><div><dt>Result evidence</dt><dd>{{jobDetail.verified===true?'Verified by Kamaji':'Not verified here'}}</dd></div></dl></div><footer><span class="note">Read-only job history</span><button type="button" class="secondary" @click="jobDialog.close()">Done</button></footer></dialog></Teleport>
 </section>
 <section v-if="tab==='Health & diagnostics'" class="diagnostics-pane">
  <div class="diagnostics-grid">
@@ -925,10 +989,10 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
  </div>
  <PrivateTestPreferences v-if="managementAccess"/>
 </section>
-<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" :management-access="managementAccess" @preferences-updated="run(worker.snapshot,true)"/></section>
+<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" :management-access="managementAccess" @preferences-updated="run(worker.snapshot,true)" @open-vm-settings="switchTab('Settings');switchSettings('vm')"/></section>
 <section v-if="tab==='Settings'" class="settings-pane">
  <div class="actions" role="tablist" aria-label="Settings sections">
-  <button v-for="item in settingsTabs" :key="item.id" :id="'settings-tab-'+item.id" type="button" class="secondary" role="tab" :aria-selected="settingsPanel===item.id" :aria-controls="'settings-panel-'+item.id" :tabindex="settingsPanel===item.id?0:-1" @click="settingsPanel=item.id" @keydown="settingsTabKey($event,item.id)">{{item.label}}</button>
+  <button v-for="item in settingsTabs" :key="item.id" :id="'settings-tab-'+item.id" type="button" class="secondary" role="tab" :aria-selected="settingsPanel===item.id" :aria-controls="'settings-panel-'+item.id" :tabindex="settingsPanel===item.id?0:-1" @click="switchSettings(item.id)" @keydown="settingsTabKey($event,item.id)">{{item.label}}</button>
  </div>
  <div v-show="settingsPanel==='profile'" id="settings-panel-profile" role="tabpanel" aria-labelledby="settings-tab-profile" tabindex="0">
   <WorkerSettings :snapshot="()=>worker.settings({action:'snapshot'})" :execute="worker.settings" :channel-export="settingsTunnels" @opened="applySettingsChannels"/>
@@ -937,6 +1001,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
   <DebianSystemSettings v-if="!browserPreview && settingsPanel==='system'" :snapshot="worker.systemSettings" :show-podman-setup="nativeDesktop"/>
   <p v-if="browserPreview" class="note">Open the Worker to view Debian system settings.</p>
  </div>
+ <div v-if="settingsPanel==='vm'" id="settings-panel-vm" role="tabpanel" aria-labelledby="settings-tab-vm" tabindex="0"><VmSettings ref="vmSettings" :management-access="managementAccess"/></div>
 </section>
 <section v-if="tab==='About'" class="content-sized">
  <div class="row"><strong>Product</strong><span>MicroRunner-Linux</span></div>

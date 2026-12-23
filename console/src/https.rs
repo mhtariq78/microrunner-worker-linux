@@ -67,10 +67,13 @@ fn asset(base: &Path, path: &str) -> Reply {
 const ADMIN_ROUTE: &str = "/api/v1/admin/command";
 const ADMIN_SOCKET: &str = "/run/microrunner-remote-admin.sock";
 const ADMIN_LIMIT: usize=2048;
+const TUNNEL_DRAFT_ROUTE: &str="/api/v1/admin/tunnel-drafts";
+const TUNNEL_DRAFT_LIMIT:usize=32000;
 
 fn admin_allowed<B>(req:&Request<B>,authority:&str)->Option<usize>{
     let h=req.headers();
-    if req.method()!=Method::POST || req.uri().path()!=ADMIN_ROUTE || req.uri().authority().is_some() || req.uri().query().is_some()
+    let limit=match req.uri().path(){ADMIN_ROUTE=>ADMIN_LIMIT,TUNNEL_DRAFT_ROUTE=>TUNNEL_DRAFT_LIMIT,_=>return None};
+    if req.method()!=Method::POST || req.uri().authority().is_some() || req.uri().query().is_some()
         || !single(h,header::HOST,authority) || !single(h,header::ORIGIN,&format!("https://{authority}"))
         || !single(h,header::CONTENT_TYPE,"application/json")
         || !single(h,header::HeaderName::from_static("x-mr-worker-admin"),"1")
@@ -78,12 +81,12 @@ fn admin_allowed<B>(req:&Request<B>,authority:&str)->Option<usize>{
         || h.contains_key(header::TRANSFER_ENCODING) || h.contains_key(header::EXPECT) || h.contains_key(header::COOKIE) {return None}
     let mut fields=h.get_all(header::CONTENT_LENGTH).iter();
     let raw=fields.next()?.to_str().ok()?;
-    if fields.next().is_some() || raw.is_empty() || raw.len()>4 || raw.starts_with('0') || !raw.bytes().all(|v|v.is_ascii_digit()){return None}
+    if fields.next().is_some() || raw.is_empty() || raw.len()>if limit==ADMIN_LIMIT {4} else {5} || raw.starts_with('0') || !raw.bytes().all(|v|v.is_ascii_digit()){return None}
     let n=raw.parse::<usize>().ok()?;
-    (n<=ADMIN_LIMIT).then_some(n)
+    (n<=limit).then_some(n)
 }
 
-fn exchange_admin(pin:&str,raw:&[u8])->io::Result<Vec<u8>>{
+fn exchange_admin(pin:&str,raw:&[u8],draft:bool)->io::Result<Vec<u8>>{
     use std::{io::{BufRead,Write},net::Shutdown,os::unix::net::UnixStream};
     // Preserve the original JSON bytes so the broker rejects duplicate keys.
     // The fingerprint is from the verified TLS connection, never a body/header.
@@ -93,7 +96,9 @@ fn exchange_admin(pin:&str,raw:&[u8])->io::Result<Vec<u8>>{
     }
     let wire=format!("{{\"pin\":\"{pin}\",\"command\":{text}}}\n");
     let command:serde_json::Value=serde_json::from_slice(raw).map_err(io::Error::other)?;
-    let endpoint=if command.get("action").and_then(|v|v.as_str())==Some("virtualization"){
+    let action=command.get("action").and_then(|v|v.as_str());
+    if draft!=(action==Some("tunnel-drafts")){return Err(invalid("Wrong operation scope"))}
+    let endpoint=if draft{"/run/microrunner-tunnel-drafts-remote.sock"}else if action==Some("virtualization"){
         "/run/microrunner-virtualization-remote.sock"
     }else{ADMIN_SOCKET};
     let mut socket=UnixStream::connect(endpoint)?;
@@ -101,8 +106,9 @@ fn exchange_admin(pin:&str,raw:&[u8])->io::Result<Vec<u8>>{
     socket.set_read_timeout(Some(Duration::from_secs(24)))?;
     socket.write_all(wire.as_bytes())?;socket.shutdown(Shutdown::Write)?;
     let mut out=Vec::new();
-    BufReader::new(socket.take(81921)).read_until(b'\n',&mut out)?;
-    if out.len()>81920 || !out.ends_with(b"\n") || !serde_json::from_slice::<serde_json::Value>(&out).map_err(io::Error::other)?.is_object(){
+    let cap=if draft{262144}else{81920};
+    BufReader::new(socket.take((cap+1) as u64)).read_until(b'\n',&mut out)?;
+    if out.len()>cap || !out.ends_with(b"\n") || !serde_json::from_slice::<serde_json::Value>(&out).map_err(io::Error::other)?.is_object(){
         return Err(invalid("Invalid Admin broker response"));
     }
     Ok(out)
@@ -111,6 +117,7 @@ fn exchange_admin(pin:&str,raw:&[u8])->io::Result<Vec<u8>>{
 async fn admin_command(req:Request<Incoming>,state:&State,digest:String)->Reply{
     if !state.paired_admin{return reply(StatusCode::METHOD_NOT_ALLOWED,"text/plain","Read only")}
     let Some(length)=admin_allowed(&req,&state.authority) else{return reply(StatusCode::BAD_REQUEST,"text/plain","Invalid request")};
+    let draft=req.uri().path()==TUNNEL_DRAFT_ROUTE;
     let mut body=req.into_body();
     let data=timeout(Duration::from_secs(2),async{
         let mut raw=Vec::with_capacity(length);
@@ -123,14 +130,14 @@ async fn admin_command(req:Request<Incoming>,state:&State,digest:String)->Reply{
         (raw.len()==length).then_some(raw)
     }).await;
     let Ok(Some(raw))=data else{return reply(StatusCode::BAD_REQUEST,"text/plain","Invalid request")};
-    match tokio::task::spawn_blocking(move||exchange_admin(&digest,&raw)).await{
+    match tokio::task::spawn_blocking(move||exchange_admin(&digest,&raw,draft)).await{
         Ok(Ok(data))=>reply(StatusCode::OK,"application/json; charset=utf-8",data),
         _=>reply(StatusCode::SERVICE_UNAVAILABLE,"application/json; charset=utf-8",r#"{"state":"service_unavailable"}"#)
     }
 }
 
 async fn handle(req: Request<Incoming>, state: Arc<State>,digest:String) -> Result<Reply, Infallible> {
-    if req.uri().path()==ADMIN_ROUTE {return Ok(admin_command(req,&state,digest).await)}
+    if matches!(req.uri().path(),ADMIN_ROUTE|TUNNEL_DRAFT_ROUTE) {return Ok(admin_command(req,&state,digest).await)}
     if !allowed(&req,&state.authority) {return Ok(reply(StatusCode::BAD_REQUEST,"text/plain","Invalid request"))}
     if req.method()!=Method::GET {
         let mut r=reply(StatusCode::METHOD_NOT_ALLOWED,"text/plain","Read only");
@@ -222,6 +229,18 @@ mod tests {
             assert!(admin_allowed(&request().header(extra,"x").body(()).unwrap(),host).is_none());
         }
         assert!(admin_allowed(&request().uri("/api/v1/admin/command?x=1").body(()).unwrap(),host).is_none());
+    }
+    #[test] fn tunnel_draft_gate_keeps_existing_command_limit(){
+        let host="192.168.18.16:18799";
+        let request=|route:&str,len:&str|Request::builder().method("POST").uri(route).header(header::HOST,host)
+            .header(header::ORIGIN,format!("https://{host}")).header(header::CONTENT_TYPE,"application/json")
+            .header("x-mr-worker-admin","1").header("sec-fetch-site","same-origin").header(header::CONTENT_LENGTH,len);
+        assert_eq!(admin_allowed(&request(TUNNEL_DRAFT_ROUTE,"32000").body(()).unwrap(),host),Some(32000));
+        assert!(admin_allowed(&request(ADMIN_ROUTE,"32000").body(()).unwrap(),host).is_none());
+        assert!(admin_allowed(&request(TUNNEL_DRAFT_ROUTE,"32001").body(()).unwrap(),host).is_none());
+        assert!(admin_allowed(&request(TUNNEL_DRAFT_ROUTE,"0032").body(()).unwrap(),host).is_none());
+        assert!(exchange_admin("fixture",br#"{"action":"tunnel-drafts","mode":"status"}"#,false).is_err());
+        assert!(exchange_admin("fixture",br#"{"action":"status"}"#,true).is_err());
     }
     #[test] fn browser_origin_is_exact_and_single() {
         let authority = "192.168.18.16:18799";

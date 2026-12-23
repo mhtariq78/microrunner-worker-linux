@@ -288,13 +288,6 @@ main :is(.data-list, .listlog, .channel-form-scroll, .network-view, .inline-form
 .job-history-workspace{display:flex;flex-direction:column;overflow:hidden;min-height:0}
 .job-history-workspace>.jobs-panel{display:flex;flex:1 1 0;flex-direction:column;min-height:0}
 .jobs-panel>.job-toolbar,.jobs-panel>.note{flex:none}
-.job-log-grid{flex:1 1 0;min-height:52px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:6px;background:var(--white)}
-.job-log-table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;text-align:left;font-size:11px;line-height:1.35;color:var(--ink)}
-.job-log-table :is(th,td){padding:5px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;vertical-align:top}
-.job-log-table th{position:sticky;top:0;z-index:1;background:#edf3fa}
-.job-log-table th:first-child{width:25%}.job-log-table th:nth-child(2){width:25%}.job-log-table th:nth-child(3){width:24%}
-.job-log-table td:first-child,.job-log-table td:last-child{font-family:ui-monospace,Consolas,monospace}
-@media(max-width:500px){.job-log-table :is(th,td){padding:4px 3px}.job-log-table{font-size:10px}}
 
 /* One title and supporting line per Worker pane, always outside its content card. */
 .workspace-header{align-items:center;gap:5px 12px;padding:8px 14px}
@@ -303,8 +296,6 @@ main :is(.data-list, .listlog, .channel-form-scroll, .network-view, .inline-form
 .pane-title p{margin:3px 0 0;line-height:1.35;font-size:10px;color:var(--muted)}
 .pane-header-tools{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;max-width:100%;margin-inline-start:auto}
 .pane-header-tools .sync-state{white-space:nowrap}
-.pane-header-tools .job-filter{width:116px;min-width:0}
-.pane-header-tools .job-filter input{width:100%;min-width:0}
 @media(max-width:500px){.workspace-header{flex-wrap:wrap}.pane-title{flex-basis:100%}.pane-header-tools{flex:1 1 100%}.pane-title h1{font-size:14px}}
 
 .runtime-modes{display:grid;gap:8px;min-width:0;margin:0;padding:0;border:0}
@@ -330,7 +321,6 @@ main>section>.row:first-child{border-top:0}
 main>section .row:last-child{border-bottom:0}
 main>section.content-sized>.row:first-child{padding-top:2px}
 main>section.performance-pane{height:100%;min-height:215px;display:flex;flex-direction:column}
-main .performance-pane :is(.performance-list,.performance-runs){flex:1 1 0;min-height:50px;overflow:auto;padding:0;border:1px solid var(--line);border-radius:6px}
 main>section.system-pane,main>section.diagnostics-pane{display:flex;flex-direction:column}
 .diagnostics-grid{min-width:0;min-height:0;flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(76px,1fr) minmax(68px,1fr) minmax(98px,1fr);gap:9px}
 .monitor-tile{min-width:0;display:flex;flex-direction:column;justify-content:center;padding:10px;border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere}

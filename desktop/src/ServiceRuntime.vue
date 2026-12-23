@@ -2,7 +2,7 @@
 import {onMounted, onUnmounted, ref, computed,watch} from 'vue';
 import {invoke} from './linux-bridge.js';
 const props=defineProps({qualification:Object,linked:Boolean,managementAccess:Boolean});
-const emit=defineEmits(['preferences-updated']);
+const emit=defineEmits(['preferences-updated','open-vm-settings']);
 const view=ref(null), busy=ref(false), error=ref('');
 const control=ref(null),preferenceBusy=ref(false),preferenceNote=ref(''),confirmation=ref(null);
 const effective=computed(()=>control.value?.can_manage?control.value:view.value?.tiny_linux);
@@ -62,6 +62,7 @@ onUnmounted(()=>clearInterval(timer));
         <p class="note" v-if="!control?.checks">These are passive viewer checks. A restricted UI may not see the KVM device available to the dedicated VM runtime.</p>
         <div v-if="props.managementAccess" class="actions">
           <button type="button" class="secondary" :disabled="preferenceBusy" @click="preference()">Check VM prerequisites</button>
+          <button type="button" class="secondary" @click="emit('open-vm-settings')">VM settings</button>
           <button type="button" :disabled="!canToggle" @click="confirmation?.showModal()">{{effective?.opted_in?'Disable VM runtime':'Enable VM runtime'}}</button>
         </div>
         <p v-if="preferenceNote" class="note" role="status">{{preferenceNote}}</p>

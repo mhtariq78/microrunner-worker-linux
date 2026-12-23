@@ -40,10 +40,20 @@ fn worker_runtime_settings(window: tauri::WebviewWindow, command: ReadCommand) -
 
 #[derive(Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct VirtualizationCommand { action:String,mode:String,#[serde(skip_serializing_if="Option::is_none")] expected:Option<bool> }
+struct VirtualizationAllocation {vcpu:u32,ram_mib:u32,disk_gib:u32,use_kvm:bool,graphics_3d:bool}
+#[derive(Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct VirtualizationCommand {
+    action:String,mode:String,
+    #[serde(skip_serializing_if="Option::is_none")] expected:Option<bool>,
+    #[serde(skip_serializing_if="Option::is_none")] expected_revision:Option<u64>,
+    #[serde(skip_serializing_if="Option::is_none")] allocation:Option<VirtualizationAllocation>,
+}
 #[tauri::command]
 async fn worker_virtualization(window:tauri::WebviewWindow,command:VirtualizationCommand)->Result<Value,&'static str>{
-    if window.label()!="main"||command.action!="virtualization"||!matches!((command.mode.as_str(),command.expected),("status",None)|("enable"|"disable",Some(_))){
+    let valid=matches!((command.mode.as_str(),command.expected,command.expected_revision,command.allocation.is_some()),
+       ("status"|"settings_status",None,None,false)|("enable"|"disable",Some(_),None,false)|("settings_save",None,Some(_),true));
+    if window.label()!="main"||command.action!="virtualization"||!valid{
         return Err("Invalid virtualization preference.");
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -58,6 +68,45 @@ async fn worker_virtualization(window:tauri::WebviewWindow,command:Virtualizatio
         if output.len()>4096||!output.ends_with(b"\n"){return Err(unavailable)}
         serde_json::from_slice(&output).map_err(|_|unavailable)
     }).await.map_err(|_|"Dedicated VM setup control is unavailable.")?
+}
+
+
+#[derive(Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct TunnelDraftChannel {name:String,service:String,url:String}
+#[derive(Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct TunnelDraftCommand {
+    action:String, mode:String,
+    #[serde(skip_serializing_if="Option::is_none")] expected_revision:Option<u64>,
+    #[serde(skip_serializing_if="Option::is_none")] profile_id:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")] provider:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")] description:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")] endpoint:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")] provider_entry:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")] channels:Option<Vec<TunnelDraftChannel>>,
+}
+#[tauri::command]
+async fn worker_tunnel_drafts(window:tauri::WebviewWindow,command:TunnelDraftCommand)->Result<Value,&'static str>{
+    if window.label()!="main"||command.action!="tunnel-drafts"||!matches!(command.mode.as_str(),"status"|"save"|"channels"|"remove"){
+        return Err("Invalid tunnel draft operation.");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::{io::{Read,Write,BufRead,BufReader},net::Shutdown,os::unix::net::UnixStream,time::Duration};
+        let unavailable="Protected tunnel drafts unavailable.";
+        let mut wire=serde_json::to_vec(&command).map_err(|_|unavailable)?;
+        if wire.len()>32000{return Err("Tunnel draft request too large.")}
+        wire.push(b'\n');
+        let mut socket=UnixStream::connect("/run/microrunner-tunnel-drafts-local.sock")
+            .or_else(|_|UnixStream::connect("/run/microrunner-tunnel-drafts-native.sock")).map_err(|_|unavailable)?;
+        socket.set_read_timeout(Some(Duration::from_secs(10))).map_err(|_|unavailable)?;
+        socket.set_write_timeout(Some(Duration::from_secs(3))).map_err(|_|unavailable)?;
+        socket.write_all(&wire).map_err(|_|unavailable)?;
+        socket.shutdown(Shutdown::Write).map_err(|_|unavailable)?;
+        let mut out=Vec::new();BufReader::new(socket.take(262145)).read_until(b'\n',&mut out).map_err(|_|unavailable)?;
+        if out.len()>262144||!out.ends_with(b"\n"){return Err(unavailable)}
+        serde_json::from_slice(&out).map_err(|_|unavailable)
+    }).await.map_err(|_|"Protected tunnel drafts unavailable.")?
 }
 
 #[tauri::command]
@@ -104,7 +153,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![worker_command, worker_runtime_settings, worker_virtualization, worker_settings, worker_system_settings, worker_close_window, kamaji_enrollment::kamaji_enrollment, https_admin_enrollment::https_admin_enrollment_status, https_admin_enrollment::https_admin_review_csr, https_admin_enrollment::https_admin_approve_csr, https_admin_enrollment::https_admin_revoke_device])
+        .invoke_handler(tauri::generate_handler![worker_command, worker_runtime_settings, worker_virtualization, worker_tunnel_drafts, worker_settings, worker_system_settings, worker_close_window, kamaji_enrollment::kamaji_enrollment, https_admin_enrollment::https_admin_enrollment_status, https_admin_enrollment::https_admin_review_csr, https_admin_enrollment::https_admin_approve_csr, https_admin_enrollment::https_admin_revoke_device])
         .run(tauri::generate_context!())
         .expect("MicroRunner-Linux graphical console could not start");
 }

@@ -56,12 +56,13 @@ def snapshot(root,probe):
             "state":"Preflight passed" if current and ready else "Blocked" if current else "Off",
             "qualified":False,"dispatch_enabled":False,"reason":reason}
 
-def operate(root,command,probe):
+def operate(root,command,probe,resources=None):
     if type(command) is not dict or command.get("action")!="virtualization":raise ValueError("Invalid command")
     mode=command.get("mode")
     if mode=="status" and set(command)=={"action","mode"}:
         protected(root,True);return snapshot(root,probe)
-    if mode not in ("enable","disable") or set(command)!={"action","mode","expected"} or type(command["expected"]) is not bool:raise ValueError("Invalid command")
+    settings=mode in ("settings_status","settings_save")
+    if not settings and (mode not in ("enable","disable") or set(command)!={"action","mode","expected"} or type(command["expected"]) is not bool):raise ValueError("Invalid command")
     protected(root,True)
     fd=os.open(root/".virtualization-pref.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
     try:
@@ -69,6 +70,13 @@ def operate(root,command,probe):
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o077 or s.st_nlink!=1:raise ValueError("Invalid policy lock")
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         before=marker(root)
+        if settings:
+            if resources is None:
+                helper=Path("/usr/libexec/microrunner/virtualization-resource-settings.py")
+                protected(helper)
+                resources=runpy.run_path(str(helper))
+            checks,_=probe()
+            return resources["operate"](root,command,before is not None,resources["measure"](checks))
         if (before is not None)!=command["expected"]:raise ValueError("Runtime preference changed; refresh.")
         if mode=="enable" and before is None:
             checks,reason=probe()
