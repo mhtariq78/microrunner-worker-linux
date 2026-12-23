@@ -304,6 +304,11 @@ def parse_agreements(data):
     result.extend({"id": name, "label": name, **lane} for name, lane in sorted(lanes.items()))
     if len(result) > 48:
         raise Refused("agreements_unavailable")
+    for row in result:
+        # The local reviewed authority and the freshly verified Kamaji lane
+        # must both permit a change; a previous consent can be withdrawn.
+        row["can_change"]=row["id"] in BATCH_RELEASE_SERVICES and (row["eligible"] is True or row["agreed"] is True)
+        row["change_reason"]="" if row["can_change"] else ("This build cannot change hosting consent for this service." if row["id"] not in BATCH_RELEASE_SERVICES else "Kamaji has not qualified this service for hosting.")
     return {"revision": rev, "rows": result}
 
 
@@ -343,6 +348,7 @@ def agreement_change_set(api,old,request):
     rows={r["id"]:r for r in current["rows"]}
     enable,disable=set(request["enable"]),set(request["disable"])
     if not enable|disable<=rows.keys():raise Refused("agreement_unavailable")
+    if any(rows[k]["agreed"] is not (k in enable) and rows[k].get("can_change") is not True for k in enable|disable):raise Refused("agreement_not_qualified")
     if any(rows[k]["agreed"] is not True and rows[k]["eligible"] is not True for k in enable):
         raise Refused("agreement_not_qualified")
     before={r["id"] for r in current["rows"] if r["agreed"] is True}

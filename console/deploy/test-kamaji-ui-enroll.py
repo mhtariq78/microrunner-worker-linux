@@ -36,6 +36,14 @@ class Dir:
     def set_session(self,data): self.old=data
 
 class Test(unittest.TestCase):
+    def test_agreement_capability_is_reviewed_and_current(self):
+        catalog=[{"id":s,"label":s,"reason":"Not qualified"} for s in ("image-reducer","synthetic-render","text-chat","word-to-pdf")]
+        def lane(s,eligible,agreed):return {"service":s,"runtime":"linux-podman","selectable":eligible,"opted_in":agreed,"reason":"Fixture"}
+        data={"revision":4,"services":catalog,"podman_agreements":[lane("image-reducer",True,False),lane("synthetic-render",False,True),lane("text-chat",True,False)]}
+        rows={r["id"]:r for r in sut.parse_agreements(data)["rows"]}
+        self.assertTrue(rows["image-reducer"]["can_change"]);self.assertTrue(rows["synthetic-render"]["can_change"])
+        self.assertFalse(rows["text-chat"]["can_change"]);self.assertFalse(rows["word-to-pdf"]["can_change"])
+        with self.assertRaises(sut.Refused):sut.validate({"action":"agreement-save-set","worker":ID,"enable":["text-chat"],"disable":[],"revision":4})
     def test_remote_cannot_claim_a_new_identity(self):
         d=Dir()
         self.assertEqual(sut.claim_pending({},d,lambda:1000,existing_only=True)["state"],"not_linked")

@@ -98,7 +98,10 @@ fn exchange_admin(pin:&str,raw:&[u8],draft:bool)->io::Result<Vec<u8>>{
     let command:serde_json::Value=serde_json::from_slice(raw).map_err(io::Error::other)?;
     let action=command.get("action").and_then(|v|v.as_str());
     if draft!=(action==Some("tunnel-drafts")){return Err(invalid("Wrong operation scope"))}
-    let endpoint=if draft{"/run/microrunner-tunnel-drafts-remote.sock"}else if action==Some("virtualization"){
+    let endpoint=if draft{"/run/microrunner-tunnel-drafts-remote.sock"}else if action==Some("admin-support"){
+        if command.get("mode").and_then(|v|v.as_str())!=Some("status"){return Err(invalid("Physical console required"))}
+        "/run/microrunner-admin-support-remote.sock"
+    }else if action==Some("virtualization"){
         "/run/microrunner-virtualization-remote.sock"
     }else{ADMIN_SOCKET};
     let mut socket=UnixStream::connect(endpoint)?;

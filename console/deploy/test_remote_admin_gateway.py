@@ -8,6 +8,8 @@ spec=importlib.util.spec_from_file_location("remote_admin_broker",Path(__file__)
 broker=importlib.util.module_from_spec(spec);spec.loader.exec_module(broker)
 spec2=importlib.util.spec_from_file_location("tunnel_drafts",Path(__file__).with_name("tunnel-drafts.py"))
 drafts=importlib.util.module_from_spec(spec2);spec2.loader.exec_module(drafts)
+spec3=importlib.util.spec_from_file_location("admin_support",Path(__file__).with_name("admin-support.py"))
+support=importlib.util.module_from_spec(spec3);spec3.loader.exec_module(support)
 
 @unittest.skipUnless(os.environ.get("MR_REMOTE_GATEWAY_LAB")=="1","explicit WSL fixture only")
 class RealGateway(unittest.TestCase):
@@ -17,7 +19,7 @@ class RealGateway(unittest.TestCase):
         executable=os.environ["MR_HTTPS_EXECUTABLE"];bundle=os.environ["MR_SHARED_DIST"]
         user=pwd.getpwnam(os.environ["MR_REMOTE_GATEWAY_USER"])
         self.assertNotEqual(user.pw_uid,0)
-        paths=[Path('/run/microrunner-remote-admin.sock'),Path('/run/microrunner-virtualization-remote.sock'),Path('/run/microrunner-tunnel-drafts-remote.sock')]
+        paths=[Path('/run/microrunner-remote-admin.sock'),Path('/run/microrunner-virtualization-remote.sock'),Path('/run/microrunner-tunnel-drafts-remote.sock'),Path('/run/microrunner-admin-support-remote.sock')]
         self.assertTrue(all(not p.exists() and not p.is_symlink() for p in paths),"Never replace a pre-existing socket")
         with socket.socket() as probe:probe.bind(("127.0.0.1",18799))
         with tempfile.TemporaryDirectory() as d:
@@ -55,7 +57,13 @@ class RealGateway(unittest.TestCase):
                                 command,can_manage=drafts.remote_authority(env,lambda pin:broker.role_for(pin,devices,pins,int(time.time())))
                                 result=drafts.operate(draftroot,command,can_manage)
                             else:env=broker.read_wire(conn,user.pw_uid)
-                            if kind=="vm":
+                            if kind=="support":
+                                role=broker.role_for(env["pin"],devices,pins,int(time.time()))
+                                if role not in ("viewer","admin"):raise PermissionError()
+                                support.validate(env["command"],False)
+                                holder=type("SupportFixture",(),{"read_state":lambda self:({},pins.decode().splitlines(),json.loads(devices))})()
+                                result=support.support_view(holder,"127.0.0.1",{"fingerprint":"c"*64,"expires":now+600},role,env["pin"],now)
+                            elif kind=="vm":
                                 if broker.role_for(env["pin"],devices,pins,int(time.time()))!="admin":raise PermissionError()
                                 if env["command"]!={"action":"virtualization","mode":"status"}:raise ValueError("unexpected VM request")
                                 calls.append((kind,env["pin"],env["command"]));result={"can_manage":True,"qualified":False,"dispatch_enabled":False}
@@ -66,7 +74,7 @@ class RealGateway(unittest.TestCase):
                         except OSError:pass
             proc=None
             try:
-                for path,kind in zip(paths,("enrollment","vm","draft")):
+                for path,kind in zip(paths,("enrollment","vm","draft","support")):
                     s=socket.socket(socket.AF_UNIX);s.bind(str(path));st=path.lstat();inodes.append((path,st.st_dev,st.st_ino))
                     os.chown(path,0,user.pw_gid);os.chmod(path,0o660);s.listen();s.settimeout(.2);listeners.append(s)
                     t=threading.Thread(target=serve,args=(s,kind),daemon=True);t.start();threads.append(t)
@@ -108,6 +116,14 @@ class RealGateway(unittest.TestCase):
                 self.assertEqual(fetch("admin",change,path=route)[1]["state"],"remote_admin_required")
                 self.assertEqual(fetch("admin",None,raw='{"action":"tunnel-drafts","action":"tunnel-drafts","mode":"status"}',path=route)[1]["state"],"remote_admin_required")
                 self.assertEqual(fetch("admin",status,path=route)[1]["profiles"][0]["channels"],change["channels"])
+                support_status={"action":"admin-support","mode":"status"}
+                av=fetch("admin",support_status)[1];vv=fetch("viewer",support_status)[1]
+                self.assertEqual(av["role"],"admin");self.assertEqual(len(av["devices"]),2)
+                self.assertEqual(vv["role"],"viewer");self.assertEqual(len(vv["devices"]),1)
+                self.assertFalse(av["can_pair"]);self.assertFalse(vv["can_pair"])
+                for who in ("viewer","admin"):
+                    self.assertEqual(fetch(who,{"action":"admin-support","mode":"pair","role":"admin","confirmed":True})[0],503)
+                    self.assertEqual(fetch(who,{"action":"admin-support","mode":"cancel","session":"a"*32})[0],503)
             finally:
                 if proc is not None:proc.terminate();proc.wait(timeout=5);proc.stderr.close()
                 stop.set()

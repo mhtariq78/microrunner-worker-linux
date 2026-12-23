@@ -1,0 +1,26 @@
+[Unit]
+Description=MicroRunner scoped Admin Support (native)
+[Service]
+Type=exec
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/microrunner/admin-support.py
+UMask=0077
+RuntimeDirectory=microrunner-admin-support
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+ReadWritePaths=/etc/microrunner/https-ui -/etc/microrunner/ssh-recovery
+RuntimeMaxSec=340
+TasksMax=16
+MemoryMax=96M

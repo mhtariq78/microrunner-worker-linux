@@ -41,8 +41,8 @@ try {
         if(cmd.action==='agreements') {
           if(phase!=='checking') throw new Error('Check-in required');
           return {state:'agreements_view',worker_id:id,relink:true,agreements:{revision:4,rows:[
-            {id:'image-reducer',label:'Image Reducer',reason:'Podman runtime needs qualification',eligible:false,agreed:true},
-            {id:'text-chat',label:'Text Chat',reason:'Not opted in',eligible:true,agreed:false},
+            {id:'image-reducer',label:'Image Reducer',reason:'Podman runtime needs qualification',eligible:false,agreed:true,can_change:true},
+            {id:'text-chat',label:'Text Chat',reason:'Not opted in',eligible:true,agreed:false,can_change:false},
           ]}};
         }
         if(cmd.action==='lease') {

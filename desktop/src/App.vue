@@ -7,8 +7,7 @@ import {browserPreview,nativeDesktop,closeNativeWindow,localKamajiEnrollment,tun
 import {groupCloudflareProfiles} from './call-routes.js';
 import {loadChannels,saveChannels,removeChannels,legacyChannels,channelHealth} from './channel-settings.js';
 import ChannelEditor from './ChannelEditor.vue';
-import { httpsAdminEnrollment } from './linux-bridge.js';
-import HttpsAdminEnrollment from './HttpsAdminEnrollment.vue';
+import AdminSupport from './AdminSupport.vue';
 import DebianSystemSettings from './DebianSystemSettings.vue';
 import NetworkInterfaceDialog from './NetworkInterfaceDialog.vue';
 import WorkerSettings from './WorkerSettings.vue';
@@ -46,7 +45,7 @@ const paneMeta={
 };
 const runtimePanel=ref(null);
 const vmSettings=ref(null);
-const settingsTabs=[{id:'profile',label:'Worker Profile'},{id:'system',label:'System Settings'},{id:'vm',label:'Virtualization'}];
+const settingsTabs=[{id:'profile',label:'Worker Profile'},{id:'system',label:'System Settings'},{id:'vm',label:'Virtualization'},{id:'support',label:'Admin Support'}];
 const settingsPanel=ref('profile');
 function switchSettings(id){if(settingsPanel.value==='vm'&&id!=='vm'&&vmSettings.value?.dirty){vmSettings.value.showLeaveWarning();return false;}settingsPanel.value=id;return true;}
 function settingsTabKey(event,id){
@@ -97,7 +96,7 @@ const remoteAdmin=ref(false);
 const managementAccess=computed(()=>nativeDesktop||remoteAdmin.value);
 const agreementDialog=ref(null);
 const reconnectDialog=ref(null),reconnectEmail=ref(''),reconnectBusy=ref(false),reconnectNote=ref(''),reconnectPending=ref(false);
-const pairedAgreementServices=new Set(['image-reducer','word-to-pdf','synthetic-render','data-analytics']);
+
 const profileReady=computed(()=>readyProfile(operatorProfile.value));
 const initialLease=ref(false), initialUnit=ref('months'), initialAmount=ref(1), initialOnExpiry=ref('notify_and_relink');
 const initialMax=computed(()=>initialUnit.value==='years'?3:36);
@@ -293,7 +292,7 @@ async function refreshAgreements(){
       !Number.isSafeInteger(view?.revision)||!Array.isArray(view.rows))throw new Error('Agreements could not be verified.');
   if(prior?.revision!=null&&view.revision<prior.revision)throw new Error('Older agreement.');
   nativeAgreement.value={revision:view.revision,busy:false,known:true,status:'Hosting agreements verified by Kamaji.',rows:view.rows.map(row=>({
-   ...row,enabled:row.agreed,adjustable:pairedAgreementServices.has(row.id)&&(row.eligible===true||row.agreed===true),state:row.agreed?'Opted in':'Not opted in',
+   ...row,enabled:row.agreed,adjustable:row.can_change===true&&(row.eligible===true||row.agreed===true),state:row.agreed?'Opted in':'Not opted in',
   }))};
  } catch {
   if(ticket===agreementRead)nativeAgreement.value={revision:prior?.revision,busy:false,known:false,rows:[],
@@ -497,7 +496,7 @@ async function saveManagedAgreement(){
   const selected=old.rows.filter(r=>r.enabled).map(r=>r.id).sort();
   const actual=Array.isArray(view?.rows)?view.rows.filter(r=>r.agreed===true).map(r=>r.id).sort():null;
   if(result?.state!=='agreements_view'||result.worker_id!==id||view.revision!==old.revision+1||JSON.stringify(actual)!==JSON.stringify(selected))throw new Error('Unverified agreement result');
-  nativeAgreement.value={known:true,busy:false,dirty:false,revision:view.revision,status:'Hosting agreements confirmed by Kamaji.',rows:view.rows.map(r=>({...r,enabled:r.agreed,adjustable:pairedAgreementServices.has(r.id)&&(r.eligible===true||r.agreed===true),state:r.agreed?'Opted in':'Not opted in'}))};
+  nativeAgreement.value={known:true,busy:false,dirty:false,revision:view.revision,status:'Hosting agreements confirmed by Kamaji.',rows:view.rows.map(r=>({...r,enabled:r.agreed,adjustable:r.can_change===true&&(r.eligible===true||r.agreed===true),state:r.agreed?'Opted in':'Not opted in'}))};
  }catch{if(ticket===agreementRead)nativeAgreement.value={...old,busy:false,known:false,dirty:false,status:'The save was not confirmed. Refresh current agreements before another change.',rows:old.rows.map(r=>({...r,enabled:r.agreed,adjustable:false}))};}
 }
 async function stageAgreement(row,event){
@@ -760,7 +759,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
        <button type="button" class="secondary cell-action record-details-button" :aria-label="'Details for '+(row.label??row.id)" @click="openServiceDetail(row,$event)">Details</button>
        <p v-if="attributePickerErrors[row.id]||row.attribute_errors?.length" class="service-attribute-issue" role="alert">Service attributes require attention.</p>
       </td>
-      <td class="selection-cell"><label :title="row.adjustable?'Select '+(row.label??row.id)+' for hosting':'Hosting change unavailable; check service details'"><input type="checkbox" :checked="row.enabled" :aria-label="'Select '+(row.label??row.id)+' for hosting'" :disabled="managementAccess?(!canEditAgreement||!row.adjustable):(!allow('services')||!linked||!row.adjustable)" @change="stageAgreement(row,$event)"></label></td>
+      <td class="selection-cell"><label :title="row.adjustable?'Select '+(row.label??row.id)+' for hosting':(row.change_reason||'Hosting change unavailable; check service details')"><input type="checkbox" :checked="row.enabled" :aria-label="'Select '+(row.label??row.id)+' for hosting'" :disabled="managementAccess?(!canEditAgreement||!row.adjustable):(!allow('services')||!linked||!row.adjustable)" @change="stageAgreement(row,$event)"></label></td>
      </tr>
      <tr v-if="!filteredServices.length"><td colspan="2">{{serviceRows.length?'No matching services. Clear search or change filters.':services?.busy?'Checking agreements…':services?.known?'No services reported.':'Agreement inventory unavailable.'}}</td></tr>
     </tbody>
@@ -821,23 +820,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
   <div class="row"><strong>Public IPv4</strong><span>{{browserPreview ? "198.51.100.24 (sample)" : "Not verified by Kamaji"}}</span></div>
   <p class="note">Network settings are preview-only. This build does not change the Worker’s network.</p>
   <NetworkInterfaceDialog ref="networkSettingsDialog"/>
-     <section v-if="browserPreview || nativeDesktop" class="surface" aria-labelledby="lan-certificate-heading">
-    <div class="surface-heading"><h3 id="lan-certificate-heading">LAN HTTPS certificate</h3><span class="pill">{{browserPreview ? 'Sample · not a real certificate' : 'Not verified'}}</span></div>
-    <div class="row"><strong>Worker HTTPS address</strong><code>{{browserPreview ? 'https://192.0.2.16:18799/' : 'Not verified by the local listener'}}</code></div>
-    <div class="row"><strong>Certificate expiry</strong><span>{{browserPreview ? 'Example: 90 days' : 'Not verified'}}</span></div>
-    <div class="row"><strong>SHA-256 certificate fingerprint</strong><code>{{browserPreview ? 'Sample fingerprint · no certificate' : 'Not verified'}}</code></div>
-    <div class="row"><strong>Enrollment code</strong><span>{{browserPreview ? 'Example code only' : 'Not available'}}</span></div>
-    <div class="actions"><button type="button" class="secondary" disabled>Generate certificate</button><button type="button" class="secondary" disabled>Regenerate</button><button type="button" class="secondary" disabled>Download public certificate</button><button type="button" class="secondary" disabled>Copy fingerprint</button></div>
-    <p class="note">Certificate generation and rotation require a verified local administrator and are not wired in this build. Private keys are never displayed.</p>
-   </section>
-   <HttpsAdminEnrollment v-if="nativeDesktop" :enrollment="httpsAdminEnrollment" />
-   <section v-else-if="browserPreview" class="surface" aria-labelledby="browser-access-preview-heading">
-    <div class="surface-heading"><h3 id="browser-access-preview-heading">HTTPS browser access</h3><span class="pill">Preview only</span></div>
-    <p class="note">No live browser devices or certificate requests are shown. Enrollment actions are available only in the native Worker.</p>
-    <label class="note" for="browser-preview-csr">Public certificate request (PEM)</label>
-    <textarea id="browser-preview-csr" rows="3" disabled placeholder="Public certificate request"></textarea>
-    <div class="actions"><button type="button" disabled>Review request</button></div>
-   </section>
+   <div class="row"><div><strong>LAN HTTPS and SSH recovery</strong><small class="item-sub">Manage trusted devices, certificate details and local pairing.</small></div><button type="button" class="secondary" @click="switchTab('Settings');switchSettings('support')">Admin Support</button></div>
  </article>
 </section>
 <section v-if="tab==='Tunnels'" class="network-panel">
@@ -1002,6 +985,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
   <p v-if="browserPreview" class="note">Open the Worker to view Debian system settings.</p>
  </div>
  <div v-if="settingsPanel==='vm'" id="settings-panel-vm" role="tabpanel" aria-labelledby="settings-tab-vm" tabindex="0"><VmSettings ref="vmSettings" :management-access="managementAccess"/></div>
+ <div v-if="settingsPanel==='support'" id="settings-panel-support" role="tabpanel" aria-labelledby="settings-tab-support" tabindex="0"><AdminSupport/></div>
 </section>
 <section v-if="tab==='About'" class="content-sized">
  <div class="row"><strong>Product</strong><span>MicroRunner-Linux</span></div>

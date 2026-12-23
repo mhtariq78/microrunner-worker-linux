@@ -11,6 +11,12 @@ export function localKamajiEnrollment(command) {
   if(browserPreview)throw new Error('Paired management is unavailable in preview.');
   return pairedAdminCommand({location:globalThis.location,fetcher:globalThis.fetch?.bind(globalThis)},command);
 }
+export function adminSupportCommand(command) {
+ if(!command||command.action!=='admin-support')throw new Error('Invalid support operation.');
+ if(native)return nativeInvoke('worker_admin_support',{command});
+ if(browserPreview||command.mode!=='status')throw new Error('Physical console required.');
+ return localKamajiEnrollment(command);
+}
 export function closeNativeWindow() {
   if(!native) throw new Error("Close the browser tab to leave the Worker console.");
   return nativeInvoke("worker_close_window");

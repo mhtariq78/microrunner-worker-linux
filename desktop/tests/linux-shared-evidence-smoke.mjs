@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const folder=resolve(process.argv[2]);
 const origin='https://microrunner-ui.test';
 const workerId='a'.repeat(32), now=1700000000;
-const rows=[{id:'image-reducer',label:'Image Reducer',eligible:true,agreed:true,enabled:true,reason:'Qualified',state:'Opted in',adjustable:false}];
+const rows=[{id:'image-reducer',label:'Image Reducer',eligible:true,agreed:true,enabled:true,can_change:true,reason:'Qualified',state:'Opted in',adjustable:false}];
 const admission={observed:now,scopes:[{service:'image-reducer',variant:'still-image-to-png-v1',state:'eligible'}]};
 const release={expires_at:now+3600,scopes:[{service:'image-reducer',variant:'still-image-to-png-v1',memory_mib:128,cpu_milli:1000,seconds:20}]};
 const runtime={qualification:'signed_release_verified',podman_detected:true,cgroup_v2:true,environment:'Debian lab evidence',qualified_release:release,podman_admission:admission};

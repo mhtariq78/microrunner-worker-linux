@@ -1,0 +1,25 @@
+[Unit]
+Description=MicroRunner scoped Admin Support (remote)
+[Service]
+Type=exec
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/microrunner/admin-support.py
+UMask=0077
+RuntimeDirectory=microrunner-admin-support
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+RuntimeMaxSec=10
+TasksMax=16
+MemoryMax=96M

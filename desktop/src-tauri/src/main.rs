@@ -109,6 +109,37 @@ async fn worker_tunnel_drafts(window:tauri::WebviewWindow,command:TunnelDraftCom
     }).await.map_err(|_|"Protected tunnel drafts unavailable.")?
 }
 
+#[derive(Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct SupportCommand {
+    action:String, mode:String,
+    #[serde(skip_serializing_if="Option::is_none")] role:Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")] confirmed:Option<bool>,
+    #[serde(skip_serializing_if="Option::is_none")] session:Option<String>,
+}
+#[tauri::command]
+async fn worker_admin_support(window:tauri::WebviewWindow,command:SupportCommand)->Result<Value,&'static str>{
+    let valid=match (command.mode.as_str(),command.role.as_deref(),command.confirmed,command.session.as_deref()){
+       ("status",None,None,None)=>true,
+       ("pair",Some("viewer"|"admin"|"ssh"),Some(true),None)=>true,
+       ("cancel",None,None,Some(id))=>id.len()==32&&id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)),
+       _=>false
+    };
+    if window.label()!="main"||command.action!="admin-support"||!valid{return Err("Invalid support operation.")}
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::{io::{Read,Write,BufRead,BufReader},net::Shutdown,os::unix::net::UnixStream,time::Duration};
+        let unavailable="Protected Admin Support unavailable.";
+        let mut wire=serde_json::to_vec(&command).map_err(|_|unavailable)?;wire.push(b'\n');
+        let mut socket=UnixStream::connect("/run/microrunner-admin-support-native.sock").map_err(|_|unavailable)?;
+        socket.set_read_timeout(Some(Duration::from_secs(16))).map_err(|_|unavailable)?;
+        socket.set_write_timeout(Some(Duration::from_secs(3))).map_err(|_|unavailable)?;
+        socket.write_all(&wire).map_err(|_|unavailable)?;socket.shutdown(Shutdown::Write).map_err(|_|unavailable)?;
+        let mut out=Vec::new();BufReader::new(socket.take(65537)).read_until(b'\n',&mut out).map_err(|_|unavailable)?;
+        if out.len()>65536||!out.ends_with(b"\n"){return Err(unavailable)}
+        serde_json::from_slice(&out).map_err(|_|unavailable)
+    }).await.map_err(|_|"Protected Admin Support unavailable.")?
+}
+
 #[tauri::command]
 fn worker_system_settings(window: tauri::WebviewWindow, command: ReadCommand) -> Result<Value, &'static str> {
     if window.label() != "main" || command.action != "snapshot" {
@@ -153,7 +184,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![worker_command, worker_runtime_settings, worker_virtualization, worker_tunnel_drafts, worker_settings, worker_system_settings, worker_close_window, kamaji_enrollment::kamaji_enrollment, https_admin_enrollment::https_admin_enrollment_status, https_admin_enrollment::https_admin_review_csr, https_admin_enrollment::https_admin_approve_csr, https_admin_enrollment::https_admin_revoke_device])
+        .invoke_handler(tauri::generate_handler![worker_command, worker_runtime_settings, worker_virtualization, worker_tunnel_drafts, worker_admin_support, worker_settings, worker_system_settings, worker_close_window, kamaji_enrollment::kamaji_enrollment, https_admin_enrollment::https_admin_enrollment_status, https_admin_enrollment::https_admin_review_csr, https_admin_enrollment::https_admin_approve_csr, https_admin_enrollment::https_admin_revoke_device])
         .run(tauri::generate_context!())
         .expect("MicroRunner-Linux graphical console could not start");
 }

@@ -4,7 +4,7 @@ import {resolve,extname,sep} from 'node:path';
 import assert from 'node:assert/strict';
 const folder=resolve(process.argv[2]),origin='https://microrunner-admin.test',workerId='a'.repeat(32),now=1700000000;
 const base={pairing:{worker_id:workerId,linked:true,status:'Verified'},control:{dispatch_reported:false,dispatch_enabled:false},capabilities:{},kamaji_checkin:{state:'checking',last_verified_epoch:now},authorization_until:now+3600,network:{known:false,profiles:[]},health:{local:'Fixture'}};
-const initial={id:'image-reducer',label:'Image Reducer',eligible:true,agreed:true,enabled:true,reason:'Qualified',state:'Opted in',adjustable:false};
+const initial={id:'image-reducer',label:'Image Reducer',eligible:true,agreed:true,enabled:true,can_change:true,reason:'Qualified',state:'Opted in',adjustable:false};
 const lease={active:true,expires_at:now+3600,server_time:now,revision:4,max_months:12,unit:'months',amount:1,on_expiry:'notify_and_relink'};
 const browser=await chromium.launch({headless:true,...(process.argv[3]?{executablePath:process.argv[3]}:{})});
 try{

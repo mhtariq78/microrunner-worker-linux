@@ -1,0 +1,12 @@
+[Unit]
+Description=MicroRunner Admin Support (remote)
+[Socket]
+ListenStream=/run/microrunner-admin-support-remote.sock
+SocketUser=root
+SocketGroup=mr-worker-web
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
