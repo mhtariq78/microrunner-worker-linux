@@ -30,6 +30,11 @@ const live=makeDebianSharedTransport({
 });
 export async function invoke(name, {command} = {}) {
   const action=command?.action;
+  if(name==='worker_virtualization'){
+    if(native)return nativeInvoke(name,{command});
+    if(!shared)throw new Error('Dedicated VM setup control is unavailable.');
+    return localKamajiEnrollment(command);
+  }
   if (native && name==='worker_command' && action==='request_pairing_email') {
     const {email,profile,requested_lease}=command;
     return localKamajiEnrollment({action:'request',email,profile,...(requested_lease?{requested_lease}:{})});

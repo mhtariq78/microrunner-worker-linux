@@ -1,0 +1,24 @@
+# Root access limited to one marker; no internet, VM launch or dispatch.
+[Unit]
+Description=MicroRunner dedicated VM preference broker
+[Service]
+Type=exec
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/microrunner/virtualization-admin.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+ReadWritePaths=/etc/microrunner
+RuntimeMaxSec=15
+TasksMax=8
+MemoryMax=80M

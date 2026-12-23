@@ -1,9 +1,31 @@
 <script setup>
-import {onMounted, onUnmounted, ref} from 'vue';
+import {onMounted, onUnmounted, ref, computed,watch} from 'vue';
 import {invoke} from './linux-bridge.js';
-defineProps({qualification:Object,linked:Boolean});
-defineEmits(['preferences-updated']);
+const props=defineProps({qualification:Object,linked:Boolean,managementAccess:Boolean});
+const emit=defineEmits(['preferences-updated']);
 const view=ref(null), busy=ref(false), error=ref('');
+const control=ref(null),preferenceBusy=ref(false),preferenceNote=ref(''),confirmation=ref(null);
+const effective=computed(()=>control.value?.can_manage?control.value:view.value?.tiny_linux);
+const proposed=computed(()=>effective.value?.opted_in===true?'disable':'enable');
+const canToggle=computed(()=>props.managementAccess&&control.value?.can_manage===true&&!preferenceBusy.value&&(control.value.opted_in===true||control.value.can_enable===true));
+async function preference(mode='status'){
+ if(!props.managementAccess||preferenceBusy.value)return;
+ preferenceBusy.value=true;preferenceNote.value='';
+ try{
+  const command={action:'virtualization',mode,...(mode==='status'?{}:{expected:control.value?.opted_in===true})};
+  const result=await invoke('worker_virtualization',{command});
+  if(!props.managementAccess)return;
+  if(result?.qualified!==false||result?.dispatch_enabled!==false||result?.can_manage!==true){control.value=null;preferenceNote.value=result?.reason??'Dedicated VM setup control is unavailable.';return;}
+  control.value=result;preferenceNote.value=result.reason??'';
+  if(mode!=='status'){emit('preferences-updated');void refresh();}
+ }catch{control.value=null;preferenceNote.value='Dedicated VM setup control is unavailable.';}
+ finally{preferenceBusy.value=false;}
+}
+async function apply(){
+ if(!canToggle.value)return;
+ confirmation.value?.close();await preference(proposed.value);
+}
+watch(()=>props.managementAccess,(allowed)=>{if(allowed)void preference();else{control.value=null;confirmation.value?.close();}});
 let timer;
 async function refresh() {
   if (busy.value) return;
@@ -13,7 +35,7 @@ async function refresh() {
   finally {busy.value=false;}
 }
 defineExpose({refresh,busy});
-onMounted(()=>{void refresh();timer=setInterval(refresh,6000);});
+onMounted(()=>{void refresh();if(props.managementAccess)void preference();timer=setInterval(refresh,6000);});
 onUnmounted(()=>clearInterval(timer));
 </script>
 <template>
@@ -32,11 +54,22 @@ onUnmounted(()=>clearInterval(timer));
         </div>
       </article>
       <article class="runtime-mode">
-        <div class="runtime-mode-heading"><strong>Tiny Linux VM</strong><span class="pill">{{view.tiny_linux?.state ?? 'Preflight unavailable'}}</span></div>
+        <div class="runtime-mode-heading"><strong>Tiny Linux VM</strong><span class="pill">{{effective?.state ?? 'Preflight unavailable'}}</span></div>
         <p class="note">Opt-in on a dedicated host or VM only. Preflight does not qualify a guest or enable jobs.</p>
-        <ul v-if="view.tiny_linux" class="note">
-          <li v-for="check in view.tiny_linux.checks" :key="check.label">{{check.passed ? 'Pass' : 'Not verified'}}: {{check.label}}</li>
+        <ul v-if="effective?.checks || view.tiny_linux?.checks" class="note">
+          <li v-for="check in (effective?.checks ?? view.tiny_linux?.checks ?? [])" :key="check.label">{{check.passed ? 'Pass' : 'Not verified'}}: {{check.label}}</li>
         </ul>
+        <p class="note" v-if="!control?.checks">These are passive viewer checks. A restricted UI may not see the KVM device available to the dedicated VM runtime.</p>
+        <div v-if="props.managementAccess" class="actions">
+          <button type="button" class="secondary" :disabled="preferenceBusy" @click="preference()">Check VM prerequisites</button>
+          <button type="button" :disabled="!canToggle" @click="confirmation?.showModal()">{{effective?.opted_in?'Disable VM runtime':'Enable VM runtime'}}</button>
+        </div>
+        <p v-if="preferenceNote" class="note" role="status">{{preferenceNote}}</p>
+        <dialog ref="confirmation" aria-labelledby="vm-optin-title">
+          <h3 id="vm-optin-title">{{effective?.opted_in?'Disable dedicated VM runtime?':'Enable dedicated VM runtime?'}}</h3>
+          <p class="note">This changes only the dedicated host preference. It does not start or stop any guest, modify BIOS, enable nested virtualization, qualify services, or authorize jobs.</p>
+          <div class="actions"><button type="button" class="secondary" @click="confirmation.close()">Cancel</button><button type="button" :disabled="!canToggle" @click="apply">Confirm</button></div>
+        </dialog>
       </article>
     </div>
         <article v-if="view?.podman_admission" class="runtime-mode" aria-label="Kamaji dispatch evidence">

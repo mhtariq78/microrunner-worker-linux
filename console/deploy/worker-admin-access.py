@@ -192,7 +192,7 @@ def main():
     verified_qr_library()
     role="admin" if args.action=="pair-admin" else "viewer"
     if role=="admin":
-        if input("Grant this device Worker connection/lease and reviewed hosting agreement controls for 30 days? Type PAIR ADMIN: ").strip()!="PAIR ADMIN":return
+        if input("Grant this device Worker connection/lease, reviewed hosting agreements and dedicated VM preference controls for 30 days? Type PAIR ADMIN: ").strip()!="PAIR ADMIN":return
     elif input("Pair one browser device for read-only Worker access (30 days)? Type PAIR: ").strip()!="PAIR":return
     management_id=sha256(b"microrunner-local-management-v1\0"+ca).hexdigest()[:32]
     until=int(time.time())+300

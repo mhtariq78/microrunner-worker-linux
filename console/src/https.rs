@@ -92,7 +92,11 @@ fn exchange_admin(pin:&str,raw:&[u8])->io::Result<Vec<u8>>{
         return Err(invalid("Invalid Admin JSON command"));
     }
     let wire=format!("{{\"pin\":\"{pin}\",\"command\":{text}}}\n");
-    let mut socket=UnixStream::connect(ADMIN_SOCKET)?;
+    let command:serde_json::Value=serde_json::from_slice(raw).map_err(io::Error::other)?;
+    let endpoint=if command.get("action").and_then(|v|v.as_str())==Some("virtualization"){
+        "/run/microrunner-virtualization-remote.sock"
+    }else{ADMIN_SOCKET};
+    let mut socket=UnixStream::connect(endpoint)?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
     socket.set_read_timeout(Some(Duration::from_secs(24)))?;
     socket.write_all(wire.as_bytes())?;socket.shutdown(Shutdown::Write)?;

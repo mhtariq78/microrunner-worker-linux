@@ -45,7 +45,7 @@ export function makeDebianSharedTransport({native, invokeNative, location, fetch
 // path. The gateway derives the certificate identity, never the browser.
 export async function pairedAdminCommand({location,fetcher},command){
   if(location?.protocol!=='https:'||typeof fetcher!=='function')throw new Error('Paired management requires HTTPS.');
-  const allowed=['capabilities','status','agreements','lease','agreement-save-set','relink','check-relink'];
+  const allowed=['capabilities','status','agreements','lease','agreement-save-set','relink','check-relink','virtualization'];
   if(!command||!allowed.includes(command.action))throw new Error('This operation is not available remotely.');
   const raw=JSON.stringify(command);
   if(raw.length>2048)throw new Error('Admin command exceeds the limit.');

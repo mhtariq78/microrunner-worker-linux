@@ -1,0 +1,13 @@
+# Optional staged runtime control (not a VM engine).
+[Unit]
+Description=MicroRunner dedicated VM preference local socket
+[Socket]
+ListenStream=/run/microrunner-virtualization-local.sock
+SocketUser=root
+SocketGroup=mr-admin
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

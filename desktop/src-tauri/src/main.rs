@@ -37,6 +37,29 @@ fn worker_runtime_settings(window: tauri::WebviewWindow, command: ReadCommand) -
     serde_json::from_str(&runtime_snapshot(&sense::collect())).map_err(|_| "Local runtime status is unavailable.")
 }
 
+
+#[derive(Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct VirtualizationCommand { action:String,mode:String,#[serde(skip_serializing_if="Option::is_none")] expected:Option<bool> }
+#[tauri::command]
+async fn worker_virtualization(window:tauri::WebviewWindow,command:VirtualizationCommand)->Result<Value,&'static str>{
+    if window.label()!="main"||command.action!="virtualization"||!matches!((command.mode.as_str(),command.expected),("status",None)|("enable"|"disable",Some(_))){
+        return Err("Invalid virtualization preference.");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::{io::{Read,Write,BufRead,BufReader},net::Shutdown,os::unix::net::UnixStream,time::Duration};
+        let unavailable="Dedicated VM setup control is unavailable.";
+        let mut wire=serde_json::to_vec(&command).map_err(|_|unavailable)?;wire.push(b'\n');
+        let mut socket=UnixStream::connect("/run/microrunner-virtualization-local.sock").or_else(|_|UnixStream::connect("/run/microrunner-virtualization-native.sock")).map_err(|_|unavailable)?;
+        socket.set_read_timeout(Some(Duration::from_secs(12))).map_err(|_|unavailable)?;
+        socket.set_write_timeout(Some(Duration::from_secs(3))).map_err(|_|unavailable)?;
+        socket.write_all(&wire).map_err(|_|unavailable)?;socket.shutdown(Shutdown::Write).map_err(|_|unavailable)?;
+        let mut output=Vec::new();BufReader::new(socket.take(4097)).read_until(b'\n',&mut output).map_err(|_|unavailable)?;
+        if output.len()>4096||!output.ends_with(b"\n"){return Err(unavailable)}
+        serde_json::from_slice(&output).map_err(|_|unavailable)
+    }).await.map_err(|_|"Dedicated VM setup control is unavailable.")?
+}
+
 #[tauri::command]
 fn worker_system_settings(window: tauri::WebviewWindow, command: ReadCommand) -> Result<Value, &'static str> {
     if window.label() != "main" || command.action != "snapshot" {
@@ -81,7 +104,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![worker_command, worker_runtime_settings, worker_settings, worker_system_settings, worker_close_window, kamaji_enrollment::kamaji_enrollment, https_admin_enrollment::https_admin_enrollment_status, https_admin_enrollment::https_admin_review_csr, https_admin_enrollment::https_admin_approve_csr, https_admin_enrollment::https_admin_revoke_device])
+        .invoke_handler(tauri::generate_handler![worker_command, worker_runtime_settings, worker_virtualization, worker_settings, worker_system_settings, worker_close_window, kamaji_enrollment::kamaji_enrollment, https_admin_enrollment::https_admin_enrollment_status, https_admin_enrollment::https_admin_review_csr, https_admin_enrollment::https_admin_approve_csr, https_admin_enrollment::https_admin_revoke_device])
         .run(tauri::generate_context!())
         .expect("MicroRunner-Linux graphical console could not start");
 }

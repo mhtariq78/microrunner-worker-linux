@@ -96,6 +96,7 @@ fn main() -> io::Result<()> {
             let parse_id=|s: &str| s.parse::<u32>().map_err(|_|io::Error::other("Expected approved numeric writer and group IDs"));
             rest::serve_projection(microrunner_status_wire::projection::Projection::new(path.into(),parse_id(owner)?,parse_id(group)?)?)
         },
+        [flag] if flag == "--virtualization-preflight" => { println!("{}",microrunner_linux::virtualization_preflight::collect(&sense::collect()).json()); Ok(()) },
         [flag] if flag == "shell" => operator_window::open(),
         [flag, args @ ..] if flag == "access" => operator_window::access(args),
         [flag] if flag == "url" => { operator_window::print_url(false); Ok(()) },

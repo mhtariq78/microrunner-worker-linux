@@ -852,7 +852,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(le
   </article>
  </div>
 </section>
-<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" @preferences-updated="run(worker.snapshot,true)"/></section>
+<section v-if="tab==='Runtime'"><ServiceRuntime ref="runtimePanel" :qualification="snap?.qualification" :linked="linked" :management-access="managementAccess" @preferences-updated="run(worker.snapshot,true)"/></section>
 <section v-if="tab==='Settings'" class="settings-pane">
  <div class="actions" role="tablist" aria-label="Settings sections">
   <button v-for="item in settingsTabs" :key="item.id" :id="'settings-tab-'+item.id" type="button" class="secondary" role="tab" :aria-selected="settingsPanel===item.id" :aria-controls="'settings-panel-'+item.id" :tabindex="settingsPanel===item.id?0:-1" @click="settingsPanel=item.id" @keydown="settingsTabKey($event,item.id)">{{item.label}}</button>
