@@ -1,1 +1,1 @@
-import {createApp} from 'vue'; import App from './App.vue'; import './theme.css'; createApp(App).mount('#app');
+import {createApp} from 'vue'; import App from './App.vue'; import './theme.css'; import './interaction-standard.css'; import {nativeDesktop} from './linux-bridge.js'; document.documentElement.dataset.workerDensity=nativeDesktop?'compact':'full'; createApp(App).mount('#app');

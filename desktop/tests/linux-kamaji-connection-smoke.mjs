@@ -128,7 +128,15 @@ try {
   await agreementList.getByText('Image Reducer',{exact:true}).waitFor();
   assert.ok(await agreementList.getByText('Podman runtime needs qualification',{exact:true}).count());
   assert.ok(await agreementList.getByLabel('Select Image Reducer').isChecked());
-  assert.ok(await agreementList.getByLabel('Select Image Reducer').isDisabled());
+  // An already-agreed service remains withdrawable even if qualification
+  // is currently held. An unauthorized new service stays disabled.
+  const reducer=agreementList.getByLabel('Select Image Reducer');
+  assert.equal(await reducer.isDisabled(),false);
+  assert.equal(await agreementList.getByLabel('Select Text Chat').isDisabled(),true);
+  await reducer.uncheck();
+  assert.equal(await page.getByRole('button',{name:'Save agreement',exact:true}).isDisabled(),false);
+  await page.getByRole('button',{name:'Discard edits',exact:true}).click();
+  assert.ok(await reducer.isChecked());
   await page.getByRole('button',{name:'Refresh services',exact:true}).click();
   await page.getByText('Hosting agreements verified by Kamaji.',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);

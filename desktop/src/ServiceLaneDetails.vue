@@ -5,8 +5,8 @@ const props=defineProps({row:{type:Object,required:true},runtime:Object,loading:
 const explain=computed(()=>serviceLaneDetails(props.row,props.runtime));
 </script>
 <template>
- <details class="service-lane-details">
-  <summary>Why unavailable?</summary>
+ <section class="service-lane-details" aria-label="Why unavailable?">
+  <h3>Why unavailable?</h3>
   <p v-if="row.kamaji_hold" class="note"><strong>Kamaji:</strong> {{row.kamaji_hold}}</p>
   <p v-if="loading&&!runtime" class="note" role="status">Checking locally available evidence…</p>
   <p class="note">This explains local readiness and agreement requirements. It does not confirm job dispatch.</p>
@@ -16,7 +16,7 @@ const explain=computed(()=>serviceLaneDetails(props.row,props.runtime));
     <dd><ul><li v-for="detail of lane.details" :key="detail">{{detail}}</li></ul></dd>
    </template>
   </dl>
- </details>
+ </section>
 </template>
 <style scoped>
 .service-lane-details{margin-top:2px}

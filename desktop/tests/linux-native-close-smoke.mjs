@@ -29,9 +29,9 @@ try{
   const desktop=await browser.newPage({viewport:{width:800,height:600}});
   await desktop.addInitScript(({worker,runtime})=>{
     window.isTauri=true;
-    window.trace=[];
+    window.trace=[];window.enrollmentTrace=[];
     window.__TAURI_INTERNALS__={invoke:async(name,args)=>{
-      window.trace.push(name);
+      window.trace.push(name); if(name==='kamaji_enrollment'){window.enrollmentTrace.push(args?.command);if(args?.command?.action==='status')return {state:'unavailable'};throw new Error('Unexpected enrollment mutation');}
       if(name==='worker_close_window') return;
       if(name==='worker_command') return worker;
       if(name==='worker_runtime_settings') return runtime;
@@ -64,7 +64,8 @@ try{
   await confirm.getByRole('button',{name:'Close UI',exact:true}).click();
   await desktop.waitForFunction(()=>window.trace.filter(x=>x==='worker_close_window').length===1);
   assert.deepEqual(await desktop.evaluate(()=>window.trace.filter(x=>![
-    'worker_command','worker_runtime_settings','worker_close_window'].includes(x))),[]);
+    'worker_command','worker_runtime_settings','worker_close_window','kamaji_enrollment'].includes(x))),[]);
+  assert.equal(await desktop.evaluate(()=>window.enrollmentTrace.every(x=>x.action==='status'&&Object.keys(x).length===1)),true);
   await desktop.setViewportSize({width:592,height:408});
   const settings=desktop.getByRole('button',{name:'Settings',exact:true});
   await settings.focus();
