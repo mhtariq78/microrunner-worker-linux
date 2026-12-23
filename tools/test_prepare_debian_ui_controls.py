@@ -71,6 +71,27 @@ class PrepareControls(unittest.TestCase):
         (self.bundle/"staged/qrcode-8.2-py3-none-any.whl").write_bytes(b"tampered fixture")
         self.manifest=self.rehash()
         with self.assertRaisesRegex(ValueError,"Unreviewed QR wheel"):self.plan()
+    def test_explicit_rollback_preserves_new_directory_data(self):
+        _,_,_,digest=self.plan()
+        self.apply(digest)
+        data=prep.p(self.root,prep.ROOT_DIRS[0])/"newly-created-config"
+        data.write_bytes(b"preserve")
+        result=prep.rollback_prepared(self.bundle,self.manifest,"preview",digest,self.root,self.back)
+        self.assertEqual(result["status"],"rolled-back")
+        self.assertEqual(data.read_bytes(),b"preserve")
+        self.assertEqual(self.existing.read_bytes(),b"previous reviewed fixture")
+        self.assertFalse(prep.p(self.root,prep.LIB+"/vendor").exists())
+        self.assertEqual(prep.rollback_prepared(self.bundle,self.manifest,"preview",digest,self.root,self.back)["status"],"rolled-back")
+    def test_explicit_rollback_rejects_concurrent_change_before_mutation(self):
+        _,_,_,digest=self.plan()
+        self.apply(digest)
+        before=self.existing.read_bytes()
+        target=prep.p(self.root,prep.UNITS+"/microrunner-remote-admin.socket")
+        target.write_bytes(b"new unrelated change")
+        with self.assertRaisesRegex(ValueError,"Concurrent rollback file change"):
+            prep.rollback_prepared(self.bundle,self.manifest,"preview",digest,self.root,self.back)
+        self.assertEqual(self.existing.read_bytes(),before)
+        self.assertEqual(target.read_bytes(),b"new unrelated change")
     def test_rollback_after_atomic_write(self):
         _,_,_,digest=self.plan()
         original=prep.atomic

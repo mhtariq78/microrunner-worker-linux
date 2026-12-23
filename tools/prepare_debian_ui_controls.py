@@ -187,15 +187,73 @@ def prepare(bundle,manifest,profile,expected,root=Path("/"),backup_base=Path("/o
             except OSError:pass
         raise
 
+def rollback_prepared(bundle,manifest,profile,expected,root=Path("/"),backup_base=Path("/opt/microrunner")):
+    """Restore the closed UI-only snapshot after a later activation failure."""
+    if not HEX.fullmatch(manifest) or not HEX.fullmatch(expected):raise ValueError("Exact reviewed baseline and manifest required")
+    protected_dir(backup_base)
+    back=protected_dir(backup_base/("ui-controls-backup-"+manifest[:16]))
+    def read_json(name):
+        file=back/name;info=checked_file(file)
+        if info["state"]!="regular":raise ValueError("Missing preparation snapshot")
+        return json.loads(bytes_for(file,info))
+    base=read_json("baseline.json");receipt=read_json("prepared.json")
+    if stable_digest(base)!=expected or base.get("profile")!=profile:
+        raise ValueError("Rollback baseline differs")
+    if receipt.get("baseline")!=expected or receipt.get("manifest")!=manifest or receipt.get("profile")!=profile or receipt.get("status")!="prepared-not-active":
+        raise ValueError("Rollback preparation receipt differs")
+    original=base.get("targets")
+    if not isinstance(original,dict) or set(original)!=set(TARGETS):raise ValueError("Unexpected baseline targets")
+    records,_,_,_=plan(bundle,manifest,profile,root)
+    done=[]
+    # Verify every relevant current file and every rollback source first.
+    # A concurrent change refuses the entire rollback before the first write.
+    for dest,record in records.items():
+        old=original[dest]
+        if old.get("state") not in ("regular","absent"):raise ValueError("Invalid snapshot state")
+        if old["state"]=="regular":
+            previous=back/"files"/dest.lstrip("/")
+            got=checked_file(previous)
+            if got.get("sha256")!=old.get("sha256") or got.get("bytes")!=old.get("bytes"):raise ValueError("Rollback snapshot bytes differ")
+            bytes_for(previous,old)
+        new={"state":"regular","sha256":record["new_sha256"],"bytes":len(record["raw"]),"uid":0,"gid":0,"mode":format(record["mode"],"04o")}
+        current=checked_file(p(root,dest))
+        if current!=old and current!=new:raise ValueError("Concurrent rollback file change: "+dest)
+        if old!=new:done.append(dest)
+        record["old"]=old
+    if receipt.get("prepared")!=done:raise ValueError("Prepared target closure differs")
+    # The only removable directories are those created by this preparation;
+    # retain any directory with data, even after a failed activation.
+    expected_dirs=[]
+    for name,old in [(LIB+"/vendor",base["vendor"])]+[(n,base["dirs"][n]) for n in ROOT_DIRS]:
+        if name not in (LIB+"/vendor",*ROOT_DIRS):raise ValueError("Unexpected directory")
+        if old.get("state")=="absent":expected_dirs.append(str(p(root,name)))
+    if receipt.get("created_dirs")!=expected_dirs:raise ValueError("Created directory closure differs")
+    if root==Path("/"):require_quiescence()
+    restore(root,back,records,done)
+    retained=[]
+    for name in reversed(expected_dirs):
+        directory=Path(name)
+        if not directory.exists() and not directory.is_symlink():continue
+        protected_dir(directory)
+        try:directory.rmdir()
+        except OSError:retained.append(name)
+    result={"status":"rolled-back","manifest":manifest,"baseline":expected,"services_changed":False,"retained_dirs":retained}
+    atomic(back/"rolled-back.json",json.dumps(result,sort_keys=True).encode(),0o600,0,0)
+    return result
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bundle",required=True,type=Path);ap.add_argument("--manifest-sha256",required=True)
-    ap.add_argument("--profile",required=True,choices=("preview","standard"));ap.add_argument("--prepare-reviewed",action="store_true")
+    ap.add_argument("--profile",required=True,choices=("preview","standard"));action=ap.add_mutually_exclusive_group();action.add_argument("--prepare-reviewed",action="store_true");action.add_argument("--rollback-prepared",action="store_true")
     ap.add_argument("--baseline-sha256")
     a=ap.parse_args()
     if os.geteuid()!=0:raise SystemExit("Run as root for protected review")
     bundle=protected_dir(a.bundle.resolve(strict=True))
-    if a.prepare_reviewed:
+    if a.rollback_prepared:
+        if not a.baseline_sha256:ap.error("Reviewed baseline required")
+        result=rollback_prepared(bundle,a.manifest_sha256,a.profile,a.baseline_sha256)
+    elif a.prepare_reviewed:
         if not a.baseline_sha256:ap.error("Reviewed baseline required")
         result=prepare(bundle,a.manifest_sha256,a.profile,a.baseline_sha256)
     else:
