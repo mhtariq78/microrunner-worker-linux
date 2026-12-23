@@ -7,6 +7,7 @@ import http.client
 import platform
 import signal
 import sys
+import stat
 from threading import Event
 
 NORMAL_SECONDS = 20
@@ -23,10 +24,34 @@ def step(directory, net, heartbeat):
         ident = sha256(directory.key().public_key().public_bytes_raw()).hexdigest()[:32]
         if session["worker_id"] != ident:
             raise ValueError("Enrollment identity does not match local Worker key")
-        state = heartbeat(session,net)
-        if state not in EXPECTED:
-            raise ValueError("Unexpected Kamaji check-in state")
+    # Another enrollment/rotation may complete while HTTPS is in flight.
+    # Do not hold the enrollment state lock across a slow remote heartbeat.
+    state = heartbeat(session,net)
+    if state not in EXPECTED:
+        raise ValueError("Unexpected Kamaji check-in state")
+    with directory.locked():
+        if directory.session() != session:
+            raise ValueError("Enrollment changed during check-in")
+    return state
+
+
+def connection_tick(directory, net_factory, heartbeat, claim):
+    # The local UI has already persisted an email-verified pending request.
+    # The control service may finish only that request. Kamaji still decides
+    # approval; never send a code or create an identity from the daemon.
+    result = claim(directory)
+    state = result.get("state")
+    if state == "checking":
+        return "checking"
+    if state == "busy":
+        return "approval_pending"
+    with directory.locked():
+        registered = set(directory.session()) == {"worker_id", "credential"}
+    if registered:
+        return step(directory, net_factory(), heartbeat)
+    if state in ("pending_approval", "code_sent", "rejected", "expired", "not_linked"):
         return state
+    raise ValueError("Unexpected local enrollment state")
 
 
 def supervise(update, stop, report):
@@ -59,8 +84,26 @@ def main():
     for sig in (signal.SIGTERM,signal.SIGINT):
         signal.signal(sig,lambda *_:stop.set())
     directory = link.State(ENROLLMENT)
-    supervise(lambda:step(directory,link.HTTPS(),link.heartbeat), stop,
-              lambda state:print(state,flush=True))
+    broker_path = Path(__file__).with_name("kamaji-ui-enroll.py")
+    try:
+        if broker_path.resolve(strict=True) != broker_path:
+            raise ValueError("Unexpected local enrollment broker")
+        st = broker_path.stat()
+        if st.st_uid != 0 or not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022:
+            raise ValueError("Untrusted local enrollment broker")
+        broker_spec = spec_from_file_location("microrunner_local_enrollment_broker",broker_path)
+        broker = module_from_spec(broker_spec)
+        broker_spec.loader.exec_module(broker)
+        if not callable(getattr(broker, 'claim_pending', None)):
+            raise ValueError('Previous enrollment broker')
+    except (OSError, ValueError, ImportError):
+        # Compatibility with previous packages: keep current credentials
+        # alive rather than preventing an already linked Worker from starting.
+        update = lambda: step(directory,link.HTTPS(),link.heartbeat)
+    else:
+        update = lambda: connection_tick(directory,link.HTTPS,link.heartbeat,
+                                         lambda d:broker.claim_pending(vars(link),d))
+    supervise(update,stop,lambda state:print(state,flush=True))
     return 0
 
 

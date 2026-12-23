@@ -367,9 +367,77 @@ def response(state, ident=None, relink=False):
     return {"state": state, "worker_id": ident, "relink": relink}
 
 
+def claim_pending(api, d, clock=lambda: int(time.time())):
+    """Claim only the already-verified local request and persist before check-in.
+
+    Approval lookups are idempotent at Kamaji. Snapshot/CAS protects against
+    an intervening request, lease credential rotation or another completed claim.
+    The state lock is never held while waiting on TLS in this operation.
+    """
+    with d.locked():
+        old = d.session()
+        if old and set(old) != {"worker_id", "credential"}:
+            raise Refused("other_enrollment_pending")
+        raw_key = d.read("canary-ed25519.key")
+        if not raw_key:
+            if old:
+                raise Refused("service_unavailable")
+            return response("not_linked")
+        ident = enrolled_id(d.key())
+        relink = bool(old)
+        if relink and old["worker_id"] != ident:
+            raise Refused("service_unavailable")
+        stamp = clock()
+        attempt = load_attempt(d, ident, stamp)
+        if not attempt:
+            return response("expired", ident, relink)
+        if attempt["state"] != "pending_approval":
+            return response("code_sent", ident, relink)
+        old = dict(old)
+        attempt = dict(attempt)
+    net = api["HTTPS"]()
+    try:
+        phase, candidate = api["approval"]({"worker_id": ident, "pending": attempt["pending"]}, net)
+    except ValueError as exc:
+        if str(exc) != "Kamaji rejected the request (HTTP 403)":
+            raise
+        phase, candidate = "expired", None
+
+    with d.locked():
+        # Never replace or clear newer local enrollment state.
+        if (d.session() != old or enrolled_id(d.key()) != ident
+                or load_attempt(d, ident, clock()) != attempt):
+            return response("busy")
+        if phase == "pending_approval":
+            return response(phase, ident, relink)
+        if phase in ("rejected", "expired"):
+            save_attempt(d, {})
+            return response(phase, ident, relink)
+        if (phase != "checking" or type(candidate) is not dict
+                or set(candidate) != {"worker_id", "credential"}
+                or candidate["worker_id"] != ident
+                or type(candidate["credential"]) is not str
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", candidate["credential"])):
+            raise Refused("service_unavailable")
+        # Kamaji has already issued this credential for the exact device.
+        # A transient heartbeat loss must not destroy that durable handoff.
+        d.set_session(candidate)
+        save_attempt(d, {})
+    try:
+        if api["heartbeat"](candidate, net) in ("checking", "ready"):
+            with d.locked():
+                if d.session() == candidate:
+                    return response("checking", ident, relink)
+        return response("registered", ident, True)
+    except (ValueError, OSError, http.client.HTTPException):
+        return response("registered", ident, True)
+
+
 def process(api, d, req, clock=lambda: int(time.time())):
     action = validate(req)
     now = clock()
+    if action == "approval":
+        return claim_pending(api, d, clock)
     with d.locked():
         old = d.session()
         if old and set(old) != {"worker_id", "credential"}:
@@ -452,28 +520,7 @@ def process(api, d, req, clock=lambda: int(time.time())):
             save_attempt(d, {"worker_id": ident, "state": "pending_approval", "stamp": clock(), "pending": result["pending"]})
             return response("pending_approval", ident, relink)
 
-        if attempt["state"] != "pending_approval":
-            return response("code_sent", ident, relink)
-        net = api["HTTPS"]()
-        try:
-            phase, candidate = api["approval"]({"worker_id": ident, "pending": attempt["pending"]}, net)
-        except ValueError as exc:
-            if str(exc) == "Kamaji rejected the request (HTTP 403)":
-                save_attempt(d, {})
-                return response("expired", ident, relink)
-            raise
-        if phase == "pending_approval":
-            return response(phase, ident, relink)
-        if phase == "rejected":
-            save_attempt(d, {})
-            return response(phase, ident, relink)
-        if phase != "checking" or not candidate or candidate["worker_id"] != ident:
-            raise Refused("service_unavailable")
-        if api["heartbeat"](candidate, net) != "checking":
-            raise Refused("service_unavailable")
-        d.set_session(candidate)
-        save_attempt(d, {})
-        return response("checking", ident, relink)
+        raise Refused("invalid_request")
 
 
 def main():

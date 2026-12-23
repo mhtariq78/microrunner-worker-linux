@@ -2,7 +2,7 @@
 Description=MicroRunner Debian Worker control connection
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=/var/lib/microrunner/production-enrollment/enrollment.json
+ConditionPathIsDirectory=/var/lib/microrunner/production-enrollment
 ConditionPathExists=/usr/libexec/microrunner/debian-worker-control.py
 StartLimitIntervalSec=120
 StartLimitBurst=6

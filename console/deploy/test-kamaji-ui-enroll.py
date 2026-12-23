@@ -185,6 +185,54 @@ class Test(unittest.TestCase):
         self.assertEqual("checking",self.do("approval"))
         self.assertEqual(self.d.session(),NEW)
         self.assertEqual(self.d.read("canary-ed25519.key"),b"raw")
+    def test_claim_persists_before_heartbeat_and_recovers_after_drop(self):
+        self.start()
+        self.do("verify",code=CODE)
+        self.phase="checking"
+        def dropped(s,n):
+            self.assertEqual(self.d.session(),NEW)
+            raise OSError("network lost")
+        self.net["heartbeat"]=dropped
+        self.assertEqual("registered",self.do("approval"))
+        self.assertEqual(self.d.session(),NEW)
+        self.assertEqual(self.d.read(sut.PENDING),b"{}")
+        self.assertEqual("registered",self.do("status"))
+
+    def test_claim_compare_and_swap_refuses_stale_completion(self):
+        self.start()
+        self.do("verify",code=CODE)
+        newer={"worker_id":ID,"credential":"z"*43}
+        def raced(s,n):
+            self.d.set_session(newer)
+            return "checking",NEW
+        self.net["approval"]=raced
+        self.assertEqual("busy",self.do("approval"))
+        self.assertEqual(self.d.session(),newer)
+        self.assertEqual("pending_approval",self.do("status"))
+
+    def test_claim_network_runs_outside_state_lock(self):
+        self.start()
+        self.do("verify",code=CODE)
+        self.phase="checking"
+        held=False
+        @contextmanager
+        def locked():
+            nonlocal held
+            self.assertFalse(held);held=True
+            try: yield
+            finally: held=False
+        self.d.locked=locked
+        def approval(*args):
+            self.assertFalse(held)
+            return "checking",NEW
+        def heartbeat(*args):
+            self.assertFalse(held)
+            self.assertEqual(self.d.session(),NEW)
+            return "checking"
+        self.net.update(approval=approval,heartbeat=heartbeat)
+        self.assertEqual("checking",self.do("approval"))
+        self.assertFalse(held)
+
     def test_first_connect_can_create_key_but_not_session(self):
         self.d=Dir()
         self.assertEqual("not_linked",self.do("status"))
