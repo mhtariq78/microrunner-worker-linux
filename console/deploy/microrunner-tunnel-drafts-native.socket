@@ -1,0 +1,12 @@
+[Unit]
+Description=MicroRunner tunnel draft native request
+[Socket]
+ListenStream=/run/microrunner-tunnel-drafts-native.sock
+SocketUser=root
+SocketGroup=mr-worker-ui
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

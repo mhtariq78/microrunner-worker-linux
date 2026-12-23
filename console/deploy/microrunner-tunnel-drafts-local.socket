@@ -1,0 +1,12 @@
+[Unit]
+Description=MicroRunner tunnel draft local request
+[Socket]
+ListenStream=/run/microrunner-tunnel-drafts-local.sock
+SocketUser=root
+SocketGroup=mr-admin
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
