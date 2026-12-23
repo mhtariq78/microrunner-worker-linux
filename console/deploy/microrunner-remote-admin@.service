@@ -1,0 +1,28 @@
+# Preview profile: reviewed separate adaptation required for standard Worker.
+[Unit]
+Description=MicroRunner paired browser Admin command
+[Service]
+Type=exec
+User=mr-vps-preview
+Group=mr-vps-preview
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+LoadCredential=devices.json:/etc/microrunner/https-ui/managed-admin-devices.json
+LoadCredential=operator-pins:/etc/microrunner/https-ui/operator-pins
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/microrunner/remote-admin-broker.py preview
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/mr-vps-preview
+RuntimeMaxSec=25
+TasksMax=10
+MemoryMax=80M

@@ -1,0 +1,2 @@
+# Staged only: dedicated browser process, never join mr-admin.
+u mr-worker-web - "MicroRunner HTTPS Worker gateway" /nonexistent -

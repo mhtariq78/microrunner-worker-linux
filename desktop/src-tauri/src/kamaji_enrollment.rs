@@ -53,6 +53,7 @@ pub enum Command {
     Verify { code: String },
     Approval {},
     Agreements {},
+    AgreementSaveSet { worker: String, enable: Vec<String>, disable: Vec<String>, revision: u64 },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -80,7 +81,7 @@ enum Phase {
     NotLinked, Registered, CodeSent, PendingApproval, RelinkRequesting, EmailReverificationRequired, Checking, Rejected, Expired,
     LocalAdminRequired, InvalidRequest, InvalidCode, InvalidEmail, CodeRejected,
     ServiceUnavailable, Busy, OtherEnrollmentPending, InvalidProfile, InvalidLease,
-    LeaseView, LeaseUnavailable, LeaseConflict, RateLimited, AgreementsView, AgreementsUnavailable,
+    LeaseView, LeaseUnavailable, LeaseConflict, RateLimited, AgreementsView, AgreementsUnavailable, AgreementConflict, AgreementNotQualified, AgreementResultUnverified, AgreementWrongWorker, InvalidAgreementSelection, AgreementUnavailable,
 }
 
 fn exchange(command: Command) -> Result<Status, &'static str> {
@@ -98,7 +99,7 @@ fn exchange(command: Command) -> Result<Status, &'static str> {
     sock.write_all(&wire).map_err(|_| UNAVAILABLE)?;
     sock.shutdown(Shutdown::Write).map_err(|_| UNAVAILABLE)?;
     let mut response=Vec::new();
-    let reply_limit=if matches!(&command, Command::Agreements{}) { AGREEMENTS_LIMIT } else { LIMIT };
+    let reply_limit=if matches!(&command, Command::Agreements{} | Command::AgreementSaveSet{..}) { AGREEMENTS_LIMIT } else { LIMIT };
     BufReader::new(sock.take(reply_limit)).read_until(b'\n', &mut response).map_err(|_| UNAVAILABLE)?;
     if response.len() as u64 >= reply_limit || !response.ends_with(b"\n") { return Err(UNAVAILABLE); }
     let reply:Status=serde_json::from_slice(&response).map_err(|_| UNAVAILABLE)?;
@@ -107,7 +108,7 @@ fn exchange(command: Command) -> Result<Status, &'static str> {
     }
     if reply.agreements.as_ref().is_some_and(|v| v.rows.len()>48 || v.revision>9_007_199_254_740_991)
         || reply.agreements.is_some() != matches!(reply.state, Phase::AgreementsView)
-        || (reply.agreements.is_some() && (!matches!(command, Command::Agreements{}) || !reply.relink || reply.worker_id.is_none())) {
+        || (reply.agreements.is_some() && (!matches!(command, Command::Agreements{} | Command::AgreementSaveSet{..}) || !reply.relink || reply.worker_id.is_none())) {
         return Err(UNAVAILABLE);
     }
     Ok(reply)

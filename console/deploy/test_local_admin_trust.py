@@ -32,6 +32,12 @@ class Trust(unittest.TestCase):
         self.assertRaises(ValueError,self.store.revoke,self.pin[:12])
         self.store.revoke(pin[:12]);self.assertEqual((self.root/"operator-pins").read_text().splitlines(),[self.pin])
         self.assertEqual(json.loads((self.root/"managed-admin-devices.json").read_text())[pin]["state"],"revoked")
+    def test_explicit_admin_and_default_viewer_roles_are_distinct(self):
+        one=self.store.issue(self.csr(),self.now);two=self.store.issue(self.csr(),self.now,"admin")
+        data=json.loads((self.root/"managed-admin-devices.json").read_text())
+        self.assertEqual(data[one.fingerprint(hashes.SHA256()).hex()]["role"],"viewer")
+        self.assertEqual(data[two.fingerprint(hashes.SHA256()).hex()]["role"],"admin")
+        self.assertRaises(ValueError,self.store.issue,self.csr(),self.now,"root")
     def test_failed_viewer_restart_restores_prior_exact_bytes(self):
         self.fail=True
         self.assertRaises(RuntimeError,self.store.issue,self.csr(),self.now)

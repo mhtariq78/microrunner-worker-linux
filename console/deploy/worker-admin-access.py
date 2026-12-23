@@ -168,7 +168,7 @@ def main():
     os.umask(0o077)
     authorize_console()
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("pair","list","revoke"))
+    parser.add_argument("action",choices=("pair","pair-admin","list","revoke"))
     parser.add_argument("device",nargs="?")
     args=parser.parse_args()
     holder=Store(ROOT,0,lambda:None)
@@ -178,7 +178,7 @@ def main():
         with store.locked():
             _,_,devices=store.read_state()
             for pin,d in devices.items():
-                print(pin[:12],d["state"],datetime.fromtimestamp(d["expires"],timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+                print(pin[:12],d["state"],d.get("role","viewer"),datetime.fromtimestamp(d["expires"],timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
         return
     if args.action=="revoke":
         if not args.device or not re.fullmatch(r"[a-f0-9]{12,64}",args.device):raise ValueError("Use device ID from access list")
@@ -190,10 +190,13 @@ def main():
     with socket.create_connection((bind,18799),timeout=3):pass
     ca=current_server_trust(store,bind)
     verified_qr_library()
-    if input("Pair one browser device for read-only Worker access (30 days)? Type PAIR: ").strip()!="PAIR":return
+    role="admin" if args.action=="pair-admin" else "viewer"
+    if role=="admin":
+        if input("Grant this device Worker connection/lease and reviewed hosting agreement controls for 30 days? Type PAIR ADMIN: ").strip()!="PAIR ADMIN":return
+    elif input("Pair one browser device for read-only Worker access (30 days)? Type PAIR: ").strip()!="PAIR":return
     management_id=sha256(b"microrunner-local-management-v1\0"+ca).hexdigest()[:32]
     until=int(time.time())+300
-    session=PairingSession(management_id,bind,BOOT_PORT,ca,lambda w,n:w==management_id and n<until,store.issue)
+    session=PairingSession(management_id,bind,BOOT_PORT,ca,lambda w,n:w==management_id and n<until,lambda der,now:store.issue(der,now,role))
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(ROOT/"tls.crt",ROOT/"tls.key")
     server=PrivatePairServer((bind,BOOT_PORT),handler_for(session,f"{bind}:{BOOT_PORT}"),ctx,local_peer(bind));server.timeout=1

@@ -513,7 +513,7 @@ def maintain_transport(api,d,clock=lambda: int(time.time())):
     return "renewed" if renewed["credential_until"]>view["credential_until"] else "current"
 
 
-def claim_pending(api, d, clock=lambda: int(time.time())):
+def claim_pending(api, d, clock=lambda: int(time.time()), *, existing_only=False):
     """Claim only the already-verified local request and persist before check-in.
 
     Approval lookups are idempotent at Kamaji. Snapshot/CAS protects against
@@ -522,6 +522,8 @@ def claim_pending(api, d, clock=lambda: int(time.time())):
     """
     with d.locked():
         old = d.session()
+        if existing_only and not old:
+            return response("not_linked")
         if old and set(old) != {"worker_id", "credential"}:
             raise Refused("other_enrollment_pending")
         raw_key = d.read("canary-ed25519.key")

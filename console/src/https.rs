@@ -1,6 +1,6 @@
 //! Private, read-only browser entry point for the same bundle as Tauri.
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{Full,BodyExt};
 use hyper::{body::Incoming, header, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::{pki_types::CertificateDer, server::WebPkiClientVerifier, RootCertStore, ServerConfig};
@@ -12,7 +12,7 @@ use tokio_rustls::TlsAcceptor;
 type Reply = Response<Full<Bytes>>;
 const LIMIT: usize = 8*1024*1024;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-struct State { authority: String, bundle: PathBuf, projection: Option<microrunner_status_wire::projection::Projection> }
+struct State { authority: String, bundle: PathBuf, projection: Option<microrunner_status_wire::projection::Projection>, paired_admin: bool }
 fn invalid(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,message) }
 fn reply(code: StatusCode, kind: &'static str, data: impl Into<Bytes>) -> Reply {
     let mut r=Response::new(Full::new(data.into()));
@@ -64,7 +64,69 @@ fn asset(base: &Path, path: &str) -> Reply {
     if file.take((LIMIT+1) as u64).read_to_end(&mut data).is_err() || data.len()>LIMIT {return not_found()}
     reply(StatusCode::OK,kind,data)
 }
-async fn handle(req: Request<Incoming>, state: Arc<State>) -> Result<Reply, Infallible> {
+const ADMIN_ROUTE: &str = "/api/v1/admin/command";
+const ADMIN_SOCKET: &str = "/run/microrunner-remote-admin.sock";
+const ADMIN_LIMIT: usize=2048;
+
+fn admin_allowed<B>(req:&Request<B>,authority:&str)->Option<usize>{
+    let h=req.headers();
+    if req.method()!=Method::POST || req.uri().path()!=ADMIN_ROUTE || req.uri().authority().is_some() || req.uri().query().is_some()
+        || !single(h,header::HOST,authority) || !single(h,header::ORIGIN,&format!("https://{authority}"))
+        || !single(h,header::CONTENT_TYPE,"application/json")
+        || !single(h,header::HeaderName::from_static("x-mr-worker-admin"),"1")
+        || !single(h,header::HeaderName::from_static("sec-fetch-site"),"same-origin")
+        || h.contains_key(header::TRANSFER_ENCODING) || h.contains_key(header::EXPECT) || h.contains_key(header::COOKIE) {return None}
+    let mut fields=h.get_all(header::CONTENT_LENGTH).iter();
+    let raw=fields.next()?.to_str().ok()?;
+    if fields.next().is_some() || raw.is_empty() || raw.len()>4 || raw.starts_with('0') || !raw.bytes().all(|v|v.is_ascii_digit()){return None}
+    let n=raw.parse::<usize>().ok()?;
+    (n<=ADMIN_LIMIT).then_some(n)
+}
+
+fn exchange_admin(pin:&str,raw:&[u8])->io::Result<Vec<u8>>{
+    use std::{io::{BufRead,Write},net::Shutdown,os::unix::net::UnixStream};
+    // Preserve the original JSON bytes so the broker rejects duplicate keys.
+    // The fingerprint is from the verified TLS connection, never a body/header.
+    let text=std::str::from_utf8(raw).map_err(io::Error::other)?;
+    if text.contains(['\r','\n']) || !serde_json::from_slice::<serde_json::Value>(raw).map_err(io::Error::other)?.is_object(){
+        return Err(invalid("Invalid Admin JSON command"));
+    }
+    let wire=format!("{{\"pin\":\"{pin}\",\"command\":{text}}}\n");
+    let mut socket=UnixStream::connect(ADMIN_SOCKET)?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(24)))?;
+    socket.write_all(wire.as_bytes())?;socket.shutdown(Shutdown::Write)?;
+    let mut out=Vec::new();
+    BufReader::new(socket.take(81921)).read_until(b'\n',&mut out)?;
+    if out.len()>81920 || !out.ends_with(b"\n") || !serde_json::from_slice::<serde_json::Value>(&out).map_err(io::Error::other)?.is_object(){
+        return Err(invalid("Invalid Admin broker response"));
+    }
+    Ok(out)
+}
+
+async fn admin_command(req:Request<Incoming>,state:&State,digest:String)->Reply{
+    if !state.paired_admin{return reply(StatusCode::METHOD_NOT_ALLOWED,"text/plain","Read only")}
+    let Some(length)=admin_allowed(&req,&state.authority) else{return reply(StatusCode::BAD_REQUEST,"text/plain","Invalid request")};
+    let mut body=req.into_body();
+    let data=timeout(Duration::from_secs(2),async{
+        let mut raw=Vec::with_capacity(length);
+        while let Some(frame)=body.frame().await{
+            let Ok(frame)=frame else{return None};
+            let Ok(data)=frame.into_data() else{return None};
+            if raw.len()+data.len()>length{return None}
+            raw.extend_from_slice(&data);
+        }
+        (raw.len()==length).then_some(raw)
+    }).await;
+    let Ok(Some(raw))=data else{return reply(StatusCode::BAD_REQUEST,"text/plain","Invalid request")};
+    match tokio::task::spawn_blocking(move||exchange_admin(&digest,&raw)).await{
+        Ok(Ok(data))=>reply(StatusCode::OK,"application/json; charset=utf-8",data),
+        _=>reply(StatusCode::SERVICE_UNAVAILABLE,"application/json; charset=utf-8",r#"{"state":"service_unavailable"}"#)
+    }
+}
+
+async fn handle(req: Request<Incoming>, state: Arc<State>,digest:String) -> Result<Reply, Infallible> {
+    if req.uri().path()==ADMIN_ROUTE {return Ok(admin_command(req,&state,digest).await)}
     if !allowed(&req,&state.authority) {return Ok(reply(StatusCode::BAD_REQUEST,"text/plain","Invalid request"))}
     if req.method()!=Method::GET {
         let mut r=reply(StatusCode::METHOD_NOT_ALLOWED,"text/plain","Read only");
@@ -106,6 +168,7 @@ pub fn serve(args: &[String]) -> io::Result<()> {
         return Err(invalid("Expected one to sixteen lowercase operator certificate fingerprints"));
     }
     let parse_id=|s:&str| s.parse::<u32>().map_err(|_|invalid("Expected numeric projection owner/group"));
+    let (paired_admin,lab)=if lab.last().is_some_and(|v|v=="--paired-admin"){(true,&lab[..lab.len()-1])}else{(false,lab)};
     let projection=match lab {
         []=>None,
         [status,writer,group]=>Some(microrunner_status_wire::projection::Projection::new(status.into(),parse_id(writer)?,parse_id(group)?)?),
@@ -119,7 +182,7 @@ pub fn serve(args: &[String]) -> io::Result<()> {
     let config=ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(io::Error::other)?.with_client_cert_verifier(verifier)
         .with_single_cert(certificates(cert)?,key).map_err(io::Error::other)?;
     let acceptor=TlsAcceptor::from(Arc::new(config));
-    let state=Arc::new(State{authority:format!("{name}:18799"),bundle,projection});
+    let state=Arc::new(State{authority:format!("{name}:18799"),bundle,projection,paired_admin});
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let listener=TcpListener::bind((ip,18799)).await?;
         let slots=Arc::new(Semaphore::new(8));
@@ -136,7 +199,8 @@ pub fn serve(args: &[String]) -> io::Result<()> {
                 if !pins.iter().any(|pin|pin==&digest){return}
                 let mut http=hyper::server::conn::http1::Builder::new();
                 http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(3)).keep_alive(false).max_headers(32).max_buf_size(8192);
-                let _=timeout(Duration::from_secs(5),http.serve_connection(TokioIo::new(tls),hyper::service::service_fn(move|r|handle(r,Arc::clone(&state))))).await;
+                let duration=if state.paired_admin{30}else{5};
+                let _=timeout(Duration::from_secs(duration),http.serve_connection(TokioIo::new(tls),hyper::service::service_fn(move|r|handle(r,Arc::clone(&state),digest.clone())))).await;
             });
         }
     })
@@ -144,6 +208,17 @@ pub fn serve(args: &[String]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn admin_gate_requires_exact_browser_origin_and_bounded_command(){
+        let host="192.168.18.16:18799";
+        let request=||Request::builder().method("POST").uri(ADMIN_ROUTE).header(header::HOST,host)
+            .header(header::ORIGIN,format!("https://{host}")).header(header::CONTENT_TYPE,"application/json")
+            .header("x-mr-worker-admin","1").header("sec-fetch-site","same-origin").header(header::CONTENT_LENGTH,"28");
+        assert_eq!(admin_allowed(&request().body(()).unwrap(),host),Some(28));
+        for extra in ["cookie","transfer-encoding","expect","origin","content-length","x-mr-worker-admin"]{
+            assert!(admin_allowed(&request().header(extra,"x").body(()).unwrap(),host).is_none());
+        }
+        assert!(admin_allowed(&request().uri("/api/v1/admin/command?x=1").body(()).unwrap(),host).is_none());
+    }
     #[test] fn browser_origin_is_exact_and_single() {
         let authority = "192.168.18.16:18799";
         for path in ["/assets/index-ci.js", "/assets/index-ci.css", "/api/v1/system"] {

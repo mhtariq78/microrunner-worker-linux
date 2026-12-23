@@ -85,6 +85,11 @@ const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open
 const networkView=ref('Saved profiles');
 const tab=ref(tabs[0]), snap=shallowRef(null), error=ref(''), busy=ref(false);
 const operatorProfile=ref(null);
+const remoteAdmin=ref(false);
+const managementAccess=computed(()=>nativeDesktop||remoteAdmin.value);
+const agreementDialog=ref(null);
+const reconnectDialog=ref(null),reconnectEmail=ref(''),reconnectBusy=ref(false),reconnectNote=ref(''),reconnectPending=ref(false);
+const pairedAgreementServices=new Set(['image-reducer','word-to-pdf','synthetic-render','data-analytics']);
 const profileReady=computed(()=>readyProfile(operatorProfile.value));
 const initialLease=ref(false), initialUnit=ref('months'), initialAmount=ref(1), initialOnExpiry=ref('notify_and_relink');
 const initialMax=computed(()=>initialUnit.value==='years'?3:36);
@@ -165,7 +170,7 @@ const filteredServices=computed(()=>{
 });
 
 const nativeAgreement=shallowRef(null);
-const services= computed(()=>nativeDesktop && nativeAgreement.value ? nativeAgreement.value : snap.value?.services);
+const services= computed(()=>managementAccess.value && nativeAgreement.value ? nativeAgreement.value : snap.value?.services);
 const servicePaths=shallowRef({});
 const attributePicker=ref(null),attributePickerErrors=ref({});
 async function readServicePaths(){
@@ -208,7 +213,7 @@ const knownLocalId=ref(null);
 const workerId=computed(()=>snap.value?.pairing?.worker_id??knownLocalId.value);
 let identityBusy=false;
 async function readLocalIdentity(){
- if(!nativeDesktop||identityBusy)return;
+ if(!managementAccess.value||identityBusy)return;
  identityBusy=true;
  try{
   const result=await localKamajiEnrollment({action:'status'});
@@ -244,14 +249,14 @@ function dismissLeaseNotice(){
 }
 watch([workerId,linked],([id],[old])=>{
  if(id!==old){clearTimeout(leaseTimer);previousLease=null;leaseStatus.value=null;leaseNotice.value=false;dismissedLease='';}
- if(id&&nativeDesktop)void checkLeaseNotice();
+ if(id&&managementAccess.value)void checkLeaseNotice();
 });
-const agreementsConnected=computed(()=>nativeDesktop ? snap.value?.kamaji_checkin?.state==='checking' : linked.value);
-const canRefreshServices=computed(()=>agreementsConnected.value&&!services.value?.busy&&!services.value?.dirty&&(nativeDesktop||allow('services')||(!nativeDesktop&&!!workerId.value)));
+const agreementsConnected=computed(()=>managementAccess.value ? snap.value?.kamaji_checkin?.state==='checking' : linked.value);
+const canRefreshServices=computed(()=>agreementsConnected.value&&!services.value?.busy&&!services.value?.dirty&&(managementAccess.value||allow('services')||(!nativeDesktop&&!!workerId.value)));
 let agreementRead=0;
-watch([workerId,agreementsConnected],()=>{agreementRead++;nativeAgreement.value=null;},{flush:'sync'});
+watch([workerId,agreementsConnected,managementAccess],()=>{agreementRead++;nativeAgreement.value=null;},{flush:'sync'});
 async function refreshAgreements(){
- if(!nativeDesktop){return run(worker.snapshot);}
+ if(!managementAccess.value){return run(worker.snapshot);}
  if(!canRefreshServices.value)return;
  const ticket=++agreementRead;
  const prior=nativeAgreement.value;
@@ -264,7 +269,7 @@ async function refreshAgreements(){
       !Number.isSafeInteger(view?.revision)||!Array.isArray(view.rows))throw new Error('Agreements could not be verified.');
   if(prior?.revision!=null&&view.revision<prior.revision)throw new Error('Older agreement.');
   nativeAgreement.value={revision:view.revision,busy:false,known:true,status:'Hosting agreements verified by Kamaji.',rows:view.rows.map(row=>({
-   ...row,enabled:row.agreed,adjustable:false,state:row.agreed?'Opted in':'Not opted in',
+   ...row,enabled:row.agreed,adjustable:pairedAgreementServices.has(row.id)&&(row.eligible===true||row.agreed===true),state:row.agreed?'Opted in':'Not opted in',
   }))};
  } catch {
   if(ticket===agreementRead)nativeAgreement.value={revision:prior?.revision,busy:false,known:false,rows:[],
@@ -272,8 +277,8 @@ async function refreshAgreements(){
  }
 }
 let openAgreementRefresh=false;
-watch([tab,agreementsConnected,busy,workerId],()=>{
- if(!['Services & agreement','Service Performance'].includes(tab.value)||!agreementsConnected.value||(nativeDesktop&&!workerId.value)){openAgreementRefresh=false;return;}
+watch([tab,agreementsConnected,busy,workerId,managementAccess],()=>{
+ if(!['Services & agreement','Service Performance'].includes(tab.value)||!agreementsConnected.value||(managementAccess.value&&!workerId.value)){openAgreementRefresh=false;return;}
  if(openAgreementRefresh||!canRefreshServices.value)return;
  openAgreementRefresh=true;
  void refreshAgreements();
@@ -374,8 +379,62 @@ async function run(action,quiet=false){
  catch{error.value='This action could not be completed. Check the worker connection in Diagnostics, then try again.';return false;}
  finally{busy.value=false;}
 }
+async function readRemoteAccess(){
+ if(nativeDesktop||browserPreview)return;
+ const previous=remoteAdmin.value;
+ try{const result=await localKamajiEnrollment({action:'capabilities'});remoteAdmin.value=result?.role==='admin'&&result?.can_manage===true;}
+ catch{remoteAdmin.value=false;}
+ if(remoteAdmin.value&&!previous){await readLocalIdentity();void checkLeaseNotice();if(tab.value==='Services & agreement')void refreshAgreements();}
+ if(previous&&!remoteAdmin.value){nativeAgreement.value=null;leaseStatus.value=null;knownLocalId.value=null;reconnectPending.value=false;reconnectEmail.value='';reconnectDialog.value?.close();}
+}
+async function remoteReconnect(check=false){
+ if(!remoteAdmin.value||reconnectBusy.value||!workerId.value)return;
+ if(!check&&!reconnectEmail.value.trim())return;
+ const id=workerId.value;
+ reconnectBusy.value=true;reconnectNote.value='';
+ const command=check?{action:'check-relink'}:{action:'relink',email:reconnectEmail.value.trim()};
+ reconnectEmail.value='';reconnectDialog.value?.close();
+ try{
+  const result=await localKamajiEnrollment(command);
+  if(!remoteAdmin.value||id!==workerId.value)return;
+  if(result?.worker_id!==id){reconnectPending.value=false;throw new Error('Existing Worker identity not confirmed. Use the physical console.');}
+  reconnectPending.value=['pending_approval','relink_requesting'].includes(result.state);
+  reconnectNote.value=({pending_approval:'Waiting for Kamaji Admin approval of this same Worker.',relink_requesting:'Signed reconnection request is pending.',checking:'Kamaji accepted this Worker check-in.',registered:'Existing identity retained; check connection again.',email_reverification_required:'Email recovery requires the physical Worker console.',rejected:'Kamaji declined reconnection.',expired:'The approval window expired.'})[result.state]??'Kamaji could not confirm reconnection.';
+  if(result.state==='checking'){void run(worker.snapshot,true);void checkLeaseNotice();}
+ }catch(e){reconnectNote.value=String(e?.message??e);}
+ finally{reconnectBusy.value=false;}
+}
+const canEditAgreement=computed(()=>managementAccess.value&&agreementsConnected.value&&!!workerId.value&&services.value?.known&&!busy.value&&!services.value?.busy);
+function discardManagedAgreement(){
+ const old=nativeAgreement.value;if(!old)return;
+ nativeAgreement.value={...old,dirty:false,rows:old.rows.map(r=>({...r,enabled:r.agreed}))};
+}
+async function saveManagedAgreement(){
+ if(!canEditAgreement.value||!nativeAgreement.value?.dirty)return;
+ agreementDialog.value?.close();
+ const id=workerId.value,old=nativeAgreement.value,ticket=++agreementRead;
+ const enable=old.rows.filter(r=>r.enabled&&!r.agreed).map(r=>r.id);
+ const disable=old.rows.filter(r=>!r.enabled&&r.agreed).map(r=>r.id);
+ if(!enable.length&&!disable.length)return;
+ nativeAgreement.value={...old,busy:true,status:'Saving the reviewed selections with Kamaji.'};
+ try{
+  const result=await localKamajiEnrollment({action:'agreement-save-set',worker:id,enable,disable,revision:old.revision});
+  if(ticket!==agreementRead||id!==workerId.value||!managementAccess.value)return;
+  const view=result?.agreements;
+  const selected=old.rows.filter(r=>r.enabled).map(r=>r.id).sort();
+  const actual=Array.isArray(view?.rows)?view.rows.filter(r=>r.agreed===true).map(r=>r.id).sort():null;
+  if(result?.state!=='agreements_view'||result.worker_id!==id||view.revision!==old.revision+1||JSON.stringify(actual)!==JSON.stringify(selected))throw new Error('Unverified agreement result');
+  nativeAgreement.value={known:true,busy:false,dirty:false,revision:view.revision,status:'Hosting agreements confirmed by Kamaji.',rows:view.rows.map(r=>({...r,enabled:r.agreed,adjustable:pairedAgreementServices.has(r.id)&&(r.eligible===true||r.agreed===true),state:r.agreed?'Opted in':'Not opted in'}))};
+ }catch{if(ticket===agreementRead)nativeAgreement.value={...old,busy:false,known:false,dirty:false,status:'The save was not confirmed. Refresh current agreements before another change.',rows:old.rows.map(r=>({...r,enabled:r.agreed,adjustable:false}))};}
+}
 async function stageAgreement(row,event){
  const box=event.target;
+ if(managementAccess.value){
+  if(!canEditAgreement.value||!row.adjustable){box.checked=row.enabled;return;}
+  const rows=nativeAgreement.value.rows.map(r=>r.id===row.id?{...r,enabled:box.checked}:r);
+  nativeAgreement.value={...nativeAgreement.value,rows,dirty:rows.some(r=>r.enabled!==r.agreed)};
+  return;
+ }
  if(!await run(()=>worker.stageService(row.id,box.checked)))box.checked=row.enabled;
 }
 async function sendConnection(){
@@ -459,8 +518,9 @@ async function confirmClose(){
  try{await closeNativeWindow();}catch(e){error.value=String(e?.message??e);}
 }
 function switchTab(name){tab.value=name;code.value='';providerEntry.value='';removeCandidate.value=null;closeLifecycle();}
-let timer;onMounted(()=>{run(worker.snapshot);void readLocalIdentity();timer=setInterval(()=>{run(worker.snapshot,true);void readAgreementRuntime()},5000);});
-onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
+let timer;onMounted(()=>{run(worker.snapshot);void readLocalIdentity();void readRemoteAccess();timer=setInterval(()=>{run(worker.snapshot,true);void readAgreementRuntime()},5000);});
+let accessTimer;onMounted(()=>{if(!nativeDesktop&&!browserPreview)accessTimer=setInterval(readRemoteAccess,30000);});
+onUnmounted(()=>{clearInterval(timer);clearInterval(accessTimer);clearTimeout(leaseTimer);});
 </script>
 <template>
 <a class="skip-link" href="#worker-content">Skip to worker content</a>
@@ -481,10 +541,12 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
   <div class="pane-header-tools">
    <HeaderAction v-if="tab==='Overview'" label="Refresh worker" :disabled="busy" @click="run(worker.refresh)"/>
    <HeaderAction v-if="tab==='Pairing'&&linked&&!nativeDesktop" label="Check connection" :disabled="busy||snap?.pairing?.busy" @click="run(worker.refresh)"/>
-  <div v-if="tab==='Services & agreement'&&(nativeDesktop||cap('services'))" class="agreement-actions" role="group" aria-label="Agreement actions">
+  <div v-if="tab==='Services & agreement'&&(managementAccess||cap('services'))" class="agreement-actions" role="group" aria-label="Agreement actions">
    <button class="secondary" type="button" aria-label="Refresh services" title="Refresh services" :disabled="!canRefreshServices" @click="refreshAgreements"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6 M20 4v7h-7"/></svg></button>
-   <button v-if="!nativeDesktop" type="button" aria-label="Save agreement" title="Save agreement" :disabled="!allow('services')||!linked||!services?.dirty||services?.busy||!!attributePicker" @click="run(worker.saveServiceAgreement)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h12l3 3v13H4V4h1 M8 4v6h8V4 M8 20v-6h8v6"/></svg></button>
-   <button v-if="!nativeDesktop" class="secondary" type="button" aria-label="Discard edits" title="Discard edits" :disabled="!allow('services')||!services?.dirty||services?.busy" @click="run(worker.discardServiceEdits)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 4 10l5 5 M4 10h11a5 5 0 0 1 0 10h-2"/></svg></button>
+   <button v-if="managementAccess" type="button" aria-label="Save agreement" :disabled="!canEditAgreement||!services?.dirty" @click="agreementDialog?.showModal()">Save</button>
+   <button v-if="managementAccess" type="button" class="secondary" :disabled="!services?.dirty||services?.busy" @click="discardManagedAgreement">Discard</button>
+   <button v-if="!managementAccess" type="button" aria-label="Save agreement" title="Save agreement" :disabled="!allow('services')||!linked||!services?.dirty||services?.busy||!!attributePicker" @click="run(worker.saveServiceAgreement)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h12l3 3v13H4V4h1 M8 4v6h8V4 M8 20v-6h8v6"/></svg></button>
+   <button v-if="!managementAccess" class="secondary" type="button" aria-label="Discard edits" title="Discard edits" :disabled="!allow('services')||!services?.dirty||services?.busy" @click="run(worker.discardServiceEdits)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5 4 10l5 5 M4 10h11a5 5 0 0 1 0 10h-2"/></svg></button>
   </div>
    <HeaderAction v-if="tab==='Jobs & history'&&(cap('jobs')||jobRows.length)" label="Refresh job history" :disabled="busy" @click="run(worker.refreshJobHistory)"/>
    <label v-if="tab==='Jobs & history'&&(cap('jobs')||jobRows.length||filter)" class="job-filter"><span class="sr-only">Filter jobs</span><input v-model="filter" type="search" placeholder="Filter jobs"></label>
@@ -529,7 +591,19 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
   <div class="row"><strong>Connection</strong><span role="status">{{connectionStatus}}</span></div>
   <div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div>
  </template>
-  <section v-if="!nativeDesktop && workerId" class="lease-settings" aria-label="Enrollment lease">
+  <div v-if="remoteAdmin && workerId" class="actions">
+  <button class="secondary" type="button" :disabled="reconnectBusy" @click="reconnectDialog?.showModal()">Reconnect existing Worker</button>
+  <button v-if="reconnectPending" class="secondary" type="button" :disabled="reconnectBusy" @click="remoteReconnect(true)">Check Kamaji approval</button>
+ </div>
+ <p v-if="remoteAdmin&&reconnectNote" class="note" role="status">{{reconnectNote}}</p>
+ <dialog ref="reconnectDialog" aria-labelledby="worker-reconnect-title">
+  <h3 id="worker-reconnect-title">Reconnect this Worker</h3>
+  <p class="note">Confirm the already registered operator email. This is not a second profile. Kamaji checks this device's signature; a new Worker identity will not be created.</p>
+  <form class="fields" @submit.prevent="remoteReconnect()"><label><span>Registered operator email</span><input type="email" v-model="reconnectEmail" maxlength="254" required></label>
+   <div class="actions"><button type="button" class="secondary" @click="reconnectEmail='';reconnectDialog.close()">Cancel</button><button type="submit" :disabled="reconnectBusy">Reconnect</button></div></form>
+ </dialog>
+ <EnrollmentLease v-if="remoteAdmin && workerId" @checked="readLeaseNotice" />
+ <section v-if="!nativeDesktop && !remoteAdmin && workerId" class="lease-settings" aria-label="Enrollment lease">
   <div class="surface-heading"><h3>Enrollment lease</h3><button type="button" class="secondary" :disabled="busy" @click="run(worker.snapshot)">Check lease</button></div>
   <p class="note">Kamaji sets the expiry. The existing authorization is preserved.</p>
   <div class="row"><strong>Expires</strong><span>{{leaseExpiry}}</span></div>
@@ -568,6 +642,11 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
  <div v-if="!nativeDesktop && snap?.pairing?.pending && snap?.pairing?.approval_code" class="row"><div><strong>Kamaji approval code</strong><small class="item-sub">Use this code for the same Worker ID in your Kamaji admin panel.</small></div><code>{{snap.pairing.approval_code}}</code></div>
 </section>
 <section v-if="tab==='Services & agreement'" class="agreements-panel">
+ <dialog ref="agreementDialog" class="dialog" aria-labelledby="agreement-confirm-title">
+  <h3 id="agreement-confirm-title">Save hosting agreements?</h3>
+  <p class="note">Kamaji will verify the current enrollment, qualification and agreement revision. Only the selected changes are submitted.</p>
+  <div class="actions"><button type="button" class="secondary" @click="agreementDialog.close()">Cancel</button><button type="button" :disabled="!canEditAgreement||!services?.dirty" @click="saveManagedAgreement">Confirm save</button></div>
+ </dialog>
  <div class="agreement-grid">
   <div v-if="serviceRows.length" class="agreement-filters" role="group" aria-label="Filter services">
    <label><span>Eligibility</span><select v-model="eligibilityFilter"><option value="all">All eligibility</option><option value="eligible">Eligible</option><option value="non-eligible">Non-Eligible</option></select></label>
@@ -589,7 +668,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
        <p v-if="attributePickerErrors[row.id]" class="service-attribute-issue" role="alert">{{attributePickerErrors[row.id]}}</p>
        <p v-for="issue in row.attribute_errors??[]" :key="issue" class="service-attribute-issue" role="alert">{{issue}}</p>
       </td>
-      <td><label :title="'Select '+(row.label??row.id)+' for hosting'"><input type="checkbox" :checked="row.enabled" :aria-label="'Select '+(row.label??row.id)+' for hosting'" :disabled="!allow('services')||!linked||!row.adjustable" @change="stageAgreement(row,$event)"> <span aria-hidden="true">Select</span></label></td>
+      <td><label :title="'Select '+(row.label??row.id)+' for hosting'"><input type="checkbox" :checked="row.enabled" :aria-label="'Select '+(row.label??row.id)+' for hosting'" :disabled="managementAccess?(!canEditAgreement||!row.adjustable):(!allow('services')||!linked||!row.adjustable)" @change="stageAgreement(row,$event)"> <span aria-hidden="true">Select</span></label></td>
      </tr>
      <tr v-if="!filteredServices.length"><td colspan="2">No matching services. Clear search or change filters.</td></tr>
     </tbody>

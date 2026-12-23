@@ -1,0 +1,13 @@
+# Staged only; install the reviewed remote Admin overlay, never the native socket.
+[Unit]
+Description=MicroRunner paired browser Admin broker socket
+[Socket]
+ListenStream=/run/microrunner-remote-admin.sock
+SocketUser=root
+SocketGroup=mr-worker-web
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

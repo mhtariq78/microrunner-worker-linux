@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {makeDebianSharedTransport as make} from './debian-shared-transport.js';
+import {makeDebianSharedTransport as make,pairedAdminCommand} from './debian-shared-transport.js';
 
 test('native desktop invokes the same narrow Worker command', async()=>{
   const call=make({native:true,invokeNative:async(...args)=>args});
@@ -43,4 +43,18 @@ test('browser system settings use only the three sanitized native snapshots',asy
   });
   assert.deepEqual(paths,['/api/v1/system','/api/v1/setup','/api/v1/runtime']);
   await assert.rejects(call('worker_system_settings',{command:{action:'save'}}),/not wired/);
+});
+test('paired command uses exact HTTPS path and never accepts unknown actions',async()=>{
+ const command={action:'agreement-save-set',worker:'a'.repeat(32),enable:['synthetic-render'],disable:[],revision:7};
+ let count=0;
+ const env={location:{protocol:'https:'},fetcher:async(path,opts)=>{
+   count++;assert.equal(path,'/api/v1/admin/command');assert.equal(opts.method,'POST');assert.equal(opts.mode,'same-origin');
+   assert.equal(opts.redirect,'error');assert.equal(opts.headers['X-MR-Worker-Admin'],'1');
+   assert.deepEqual(JSON.parse(opts.body),command);
+   return {ok:true,headers:{get:()=> 'application/json'},json:async()=>({state:'agreements_view'})};
+ }};
+ assert.deepEqual(await pairedAdminCommand(env,command),{state:'agreements_view'});
+ await assert.rejects(pairedAdminCommand(env,{action:'ssh'}),/not available remotely/);
+ await assert.rejects(pairedAdminCommand({...env,location:{protocol:'http:'}},command),/requires HTTPS/);
+ assert.equal(count,1);
 });

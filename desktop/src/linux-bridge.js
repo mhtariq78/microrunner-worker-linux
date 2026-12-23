@@ -1,5 +1,5 @@
 import { invoke as nativeInvoke, isTauri } from '@tauri-apps/api/core';
-import { makeDebianSharedTransport } from './debian-shared-transport.js';
+import { makeDebianSharedTransport,pairedAdminCommand } from './debian-shared-transport.js';
 
 import {createHttpsEnrollment} from './https-admin-enrollment.js';
 
@@ -7,8 +7,9 @@ const native=isTauri();
 export const httpsAdminEnrollment=createHttpsEnrollment(native,nativeInvoke);
 export const nativeDesktop=native;
 export function localKamajiEnrollment(command) {
-  if (!native) throw new Error('Open the native Debian Worker to connect to Kamaji.');
-  return nativeInvoke('kamaji_enrollment',{command});
+  if (native) return nativeInvoke('kamaji_enrollment',{command});
+  if(browserPreview)throw new Error('Paired management is unavailable in preview.');
+  return pairedAdminCommand({location:globalThis.location,fetcher:globalThis.fetch?.bind(globalThis)},command);
 }
 export function closeNativeWindow() {
   if(!native) throw new Error("Close the browser tab to leave the Worker console.");
@@ -36,7 +37,7 @@ export async function invoke(name, {command} = {}) {
   if (native && name==='worker_command' && action==='verify_pairing_code') {
     return localKamajiEnrollment({action:'verify',code:command.code});
   }
-  if (name === 'worker_enrollment_lease' && native) {
+  if (name === 'worker_enrollment_lease' && (native||shared)) {
     const got=await localKamajiEnrollment({action:'lease',lease:command});
     if(got?.state==='lease_view' && got.lease) return got.lease;
     throw new Error({

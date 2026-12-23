@@ -69,7 +69,7 @@ class Store:
         if not 1<=len(entries)<=16 or len(set(entries))!=len(entries) or any(not HEX.fullmatch(x) for x in entries):
             raise ValueError("Invalid prior approved pins")
         devices=json.loads(registry[0]) if registry else {}
-        if type(devices) is not dict or len(devices)>64 or any(not HEX.fullmatch(k) or type(v) is not dict or set(v)!={"created","expires","state"} or v["state"] not in ("active","revoked") or any(type(v[t]) is not int for t in ("created","expires")) for k,v in devices.items()):
+        if type(devices) is not dict or len(devices)>64 or any(not HEX.fullmatch(k) or type(v) is not dict or set(v) not in ({"created","expires","state"},{"created","expires","state","role"}) or v.get("role","viewer") not in ("viewer","admin") or v["state"] not in ("active","revoked") or any(type(v[t]) is not int for t in ("created","expires")) for k,v in devices.items()):
             raise ValueError("Invalid managed devices")
         if any((k in entries)!=(v["state"]=="active") for k,v in devices.items()):
             raise ValueError("Managed registry and pins differ; reconcile at local console")
@@ -127,7 +127,8 @@ class Store:
             except Exception as rollback:
                 raise RuntimeError("Viewer trust rollback not verified; use local console") from rollback
             raise RuntimeError("Viewer rejected trust update; previous access restored") from original
-    def issue(self,der,now):
+    def issue(self,der,now,role="viewer"):
+        if role not in ("viewer","admin"):raise ValueError("Invalid explicit device role")
         with self.locked():
             old,pins,devices=self.read_state()
             if len(pins)>=16 or len(devices)>=64:raise ValueError("Device limit reached; revoke an old managed device first")
@@ -154,7 +155,7 @@ class Store:
             bundle=old["operator-ca.pem"][0]
             if all(c.fingerprint(hashes.SHA256())!=issuer.fingerprint(hashes.SHA256()) for c in x509.load_pem_x509_certificates(bundle)):
                 bundle+= (b"" if bundle.endswith(b"\n") else b"\n")+issuer_pem
-            devices[pin]={"created":now,"expires":int(end.timestamp()),"state":"active"}
+            devices[pin]={"created":now,"expires":int(end.timestamp()),"state":"active","role":role}
             pin_raw=old["operator-pins"][0]
             pin_raw+=(b"" if pin_raw.endswith(b"\n") else b"\n")+pin.encode("ascii")+b"\n"
             self.apply(old,{"operator-ca.pem":bundle,"managed-admin-devices.json":json.dumps(devices,sort_keys=True,separators=(",",":")).encode()+b"\n","operator-pins":pin_raw})

@@ -40,3 +40,21 @@ export function makeDebianSharedTransport({native, invokeNative, location, fetch
     return get(group[action]);
   };
 }
+
+// Only explicit server-approved paired Admin devices can use this command
+// path. The gateway derives the certificate identity, never the browser.
+export async function pairedAdminCommand({location,fetcher},command){
+  if(location?.protocol!=='https:'||typeof fetcher!=='function')throw new Error('Paired management requires HTTPS.');
+  const allowed=['capabilities','status','agreements','lease','agreement-save-set','relink','check-relink'];
+  if(!command||!allowed.includes(command.action))throw new Error('This operation is not available remotely.');
+  const raw=JSON.stringify(command);
+  if(raw.length>2048)throw new Error('Admin command exceeds the limit.');
+  const response=await fetcher('/api/v1/admin/command',{
+    method:'POST',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json','X-MR-Worker-Admin':'1',Accept:'application/json'},body:raw
+  });
+  if(!response.ok||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??''))throw new Error('Paired Admin access is unavailable.');
+  const value=await response.json();
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid Admin response.');
+  return value;
+}

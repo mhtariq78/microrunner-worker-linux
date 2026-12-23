@@ -36,6 +36,10 @@ class Dir:
     def set_session(self,data): self.old=data
 
 class Test(unittest.TestCase):
+    def test_remote_cannot_claim_a_new_identity(self):
+        d=Dir()
+        self.assertEqual(sut.claim_pending({},d,lambda:1000,existing_only=True)["state"],"not_linked")
+        self.assertEqual(d.data,{})
     def setUp(self):
         self.sent=[]
         self.phase="pending_approval"
