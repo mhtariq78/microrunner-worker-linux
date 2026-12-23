@@ -21,9 +21,9 @@ onUnmounted(()=>clearInterval(timer));
     <p v-if="error" class="note" role="alert">{{error}}</p>
     <div v-if="view" class="runtime-modes">
       <article class="runtime-mode">
-        <div class="runtime-mode-heading"><strong>Podman (Linux)</strong><span class="pill">Not qualified</span></div>
+        <div class="runtime-mode-heading"><strong>Podman (Linux)</strong><span class="pill">{{view.qualification==="not_reported"?"Qualification not reported":"Not qualified"}}</span></div>
         <p class="note">{{view.environment}} · {{view.podman_detected?'Podman detected':'Podman not found at standard paths'}} · cgroup v2 {{view.cgroup_v2?'detected':'not detected'}}</p>
-        <p class="note">No runtime fixture has been run by this build. Service tests and agreements are not enabled.</p>
+        <p class="note">{{view.qualification==="not_reported"?"This runtime inventory does not report signed service qualification; check the live Agreements status.":"No runtime fixture has been run by this build. Service tests and agreements are not enabled."}}</p>
       </article>
       <article class="runtime-mode">
         <div class="runtime-mode-heading"><strong>Tiny Linux VM</strong><span class="pill">{{view.tiny_linux?.state ?? 'Preflight unavailable'}}</span></div>

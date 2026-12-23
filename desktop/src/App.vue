@@ -1,6 +1,7 @@
 <script setup>
 import {computed,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue';
 import {worker} from './worker-api.js';
+import {createTelemetrySeries} from './linux-telemetry.js';
 import {debianMemory} from './debian-service-memory.js';
 import {browserPreview,nativeDesktop,closeNativeWindow,localKamajiEnrollment} from './linux-bridge.js';
 import {groupCloudflareProfiles} from './call-routes.js';
@@ -70,16 +71,16 @@ const navIcons=[
 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
 'M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18 M12 11v6 M12 7v.1'
 ];
-const lastUpdated=ref(null), refreshing=ref(false);
+const lastUpdated=ref(null), refreshing=ref(false), snapshotStale=ref(false);
 const updatedLabel=computed(()=>lastUpdated.value?lastUpdated.value.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}):'Awaiting first update');
 const selectedCount=computed(()=>serviceRows.value.filter(row=>row.enabled).length);
 const agreedCount=computed(()=>serviceRows.value.filter(row=>row.agreed).length);
 const previewCheckin=computed(()=>({
- checking:{label:'Checking in',detail:'Kamaji accepted the latest check-in. Job dispatch is off.'},
- stale:{label:'Check-in stale',detail:'No verified check-in within 40 seconds. Job dispatch is off.'},
- unconfirmed:{label:'Check-in unconfirmed',detail:'Kamaji did not confirm the latest check-in. Job dispatch is off.'},
+ checking:{label:'Checking in',detail:snap.value?.control?.dispatch_reported===false?'Kamaji accepted the latest check-in. Batch dispatch readiness is not reported.':'Kamaji accepted the latest check-in. Job dispatch is off.'},
+ stale:{label:'Check-in stale',detail:'No verified check-in within 40 seconds. Do not infer workload readiness.'},
+ unconfirmed:{label:'Check-in unconfirmed',detail:'Kamaji did not confirm the latest check-in. Do not infer workload readiness.'},
 })[snap.value?.kamaji_checkin?.state] ?? null);
-const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open the desktop app to load live worker information.',tab:'Health & diagnostics',action:'Open diagnostics'}:previewCheckin.value?{title:'Job dispatch is off',detail:previewCheckin.value.detail,tab:'Health & diagnostics',action:'Open diagnostics'}:!linked.value?{title:'Connect this worker',detail:'Link your device to Kamaji to review available services.',tab:'Pairing',action:'Set up connection'}:!agreedCount.value?{title:'Review your hosting agreement',detail:'Choose the services you want to offer and save your selections.',tab:'Services & agreement',action:'Review agreements'}:{title:'Review network readiness',detail:'Check connection and route evidence before accepting customer traffic.',tab:'Tunnels',action:'Review tunnels'});
+const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open the desktop app to load live worker information.',tab:'Health & diagnostics',action:'Open diagnostics'}:previewCheckin.value?{title:snap.value?.control?.dispatch_reported===false?'Check workload readiness':'Job dispatch is off',detail:previewCheckin.value.detail,tab:'Health & diagnostics',action:'Open diagnostics'}:!linked.value?{title:'Connect this worker',detail:'Link your device to Kamaji to review available services.',tab:'Pairing',action:'Set up connection'}:!agreedCount.value?{title:'Review your hosting agreement',detail:'Choose the services you want to offer and save your selections.',tab:'Services & agreement',action:'Review agreements'}:{title:'Review network readiness',detail:'Check connection and route evidence before accepting customer traffic.',tab:'Tunnels',action:'Review tunnels'});
 
 const networkView=ref('Saved profiles');
 const tab=ref(tabs[0]), snap=shallowRef(null), error=ref(''), busy=ref(false);
@@ -338,19 +339,20 @@ function rowState(row){
  if(state?.error_phase || (row.provider==='cloudflare'&&state?.status?.includes('error')))return 'Connection error';
  return runtimeFor(row)?.running?'Another profile is running':'Not running';
 }
+const telemetrySeries=createTelemetrySeries();
 let snapshotGeneration=0;
 async function run(action,quiet=false){
  if(quiet){
   if(busy.value||refreshing.value)return;
   refreshing.value=true;const generation=snapshotGeneration;
-  try{const result=await action();if(!busy.value&&generation===snapshotGeneration){snap.value=result;lastUpdated.value=new Date();}}
-  catch{if(!snap.value)error.value='Unable to reach the worker. Open the desktop app or check Diagnostics.';}
+  try{const result=await action();if(!busy.value&&generation===snapshotGeneration){snap.value=telemetrySeries.accept(result);lastUpdated.value=new Date();snapshotStale.value=false;}}
+  catch{if(!snap.value)error.value='Unable to reach the worker. Open the desktop app or check Diagnostics.';else {snap.value=telemetrySeries.age(snap.value);snapshotStale.value=true;}}
   finally{refreshing.value=false;}
   return;
  }
  if(busy.value)return;
  busy.value=true;snapshotGeneration++;error.value='';
- try{snap.value=await action();lastUpdated.value=new Date();return true;}
+ try{snap.value=telemetrySeries.accept(await action());lastUpdated.value=new Date();snapshotStale.value=false;return true;}
  catch{error.value='This action could not be completed. Check the worker connection in Diagnostics, then try again.';return false;}
  finally{busy.value=false;}
 }
@@ -474,7 +476,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
     <label class="provider-setting"><span class="sr-only">Tunnel provider</span><select v-model="provider" @change="changeProvider"><option value="tailscale_funnel">Tailscale Funnel</option><option value="cloudflare">Cloudflare Tunnel</option></select></label>
     <HeaderAction v-if="networkView==='Connection'" label="Check registration" :disabled="!allow('tunnel_status')" @click="run(worker.refreshTunnel)"/>
    </template>
-   <div class="sync-state" role="status"><span class="connection-dot" :class="{connected:!!snap}"></span>{{busy?'Working…':refreshing?'Syncing…':snap?'Updated '+updatedLabel:'Waiting for worker'}}</div>
+   <div class="sync-state" role="status"><span class="connection-dot" :class="{connected:!!snap&&!snapshotStale}"></span>{{busy?'Working…':refreshing?'Syncing…':snapshotStale?'No fresh update; last '+updatedLabel:snap?'Updated '+updatedLabel:'Waiting for worker'}}</div>
   </div>
   <button v-if="nativeDesktop" class="secondary pane-icon-action workspace-close" type="button" aria-label="Close" title="Return to Debian text console" @click="openCloseDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
  </header>
@@ -496,8 +498,8 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
 <section v-if="tab==='Overview'" class="overview-panel">
  <div class="metric-grid">
   <article class="metric-card"><span class="metric-label">KAMAJI CONNECTION</span><strong :class="{ 'positive-text':linked || snap?.kamaji_checkin?.state==='checking' }">{{snap?connectionStatus:'Awaiting data'}}</strong><p>{{previewCheckin?.detail ?? value(snap?.pairing?.status,'Waiting for the desktop worker')}}</p></article>
-  <article class="metric-card"><span class="metric-label">HOSTING AGREEMENTS</span><strong>{{snap?agreedCount:'\u2014'}} <small>confirmed</small></strong><p>{{selectedCount}} selected locally &middot; {{serviceRows.length}} available</p></article>
-  <article class="metric-card"><span class="metric-label">TUNNEL CONNECTIONS</span><strong>{{snap?activeConnections:'\u2014'}} <small>active</small></strong><p>Connection state; public routes require verification.</p></article>
+  <article class="metric-card"><span class="metric-label">HOSTING AGREEMENTS</span><strong>{{snap&&services?.known!==false?agreedCount:'\u2014'}} <small>confirmed</small></strong><p>{{services?.known===false?'No confirmed agreement inventory':selectedCount+' selected locally · '+serviceRows.length+' available'}}</p></article>
+  <article class="metric-card"><span class="metric-label">TUNNEL CONNECTIONS</span><strong>{{snap&&snap.network?.known!==false?activeConnections:'\u2014'}} <small>active</small></strong><p>Connection state; public routes require verification.</p></article>
  </div>
  <article class="next-step"><div class="next-step-icon" aria-hidden="true">&#8599;</div><div><p class="eyebrow">NEXT STEP</p><h3>{{nextStep.title}}</h3><p>{{nextStep.detail}}</p></div><button type="button" @click="switchTab(nextStep.tab)">{{nextStep.action}} <span aria-hidden="true">&#8594;</span></button></article>
  <div class="overview-grid"><article class="surface"><div class="surface-heading"><h3>Worker identity</h3><span class="pill">Local device</span></div><div class="row"><strong>Worker ID</strong><code>{{workerId ?? (snap?.kamaji_checkin?.state==='checking'?'Not available':'Not linked')}}</code></div><div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div><div class="row"><strong>Lease expiry</strong><span>{{leaseExpiry}}</span></div><div class="actions"><button class="secondary" type="button" @click="switchTab('Pairing')">Manage connection &#8594;</button></div></article>

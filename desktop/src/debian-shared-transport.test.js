@@ -30,7 +30,7 @@ test('fallback fails closed on HTTP, denied response, non-JSON and invalid root'
     await assert.rejects(call('worker_runtime_settings',{command:{action:'snapshot'}}),re);
   }
 });
-test('browser system settings use only the two sanitized native snapshots',async()=>{
+test('browser system settings use only the three sanitized native snapshots',async()=>{
   const paths=[];
   const call=make({location:{protocol:'https:'},fetcher:async(path,opts)=>{
     paths.push(path);
@@ -39,8 +39,8 @@ test('browser system settings use only the two sanitized native snapshots',async
     return {ok:true,headers:{get:()=> 'application/json'},json:async()=>({path})};
   }});
   assert.deepEqual(await call('worker_system_settings',{command:{action:'snapshot'}}),{
-    system:{path:'/api/v1/system'}, setup:{path:'/api/v1/setup'}
+    system:{path:'/api/v1/system'}, setup:{path:'/api/v1/setup'}, runtime:{path:'/api/v1/runtime'}
   });
-  assert.deepEqual(paths,['/api/v1/system','/api/v1/setup']);
+  assert.deepEqual(paths,['/api/v1/system','/api/v1/setup','/api/v1/runtime']);
   await assert.rejects(call('worker_system_settings',{command:{action:'save'}}),/not wired/);
 });

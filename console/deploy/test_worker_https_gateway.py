@@ -72,6 +72,19 @@ class Gateway(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertEqual(headers.get_content_type(),'application/json')
             self.assertIsInstance(json.loads(data),dict)
+        # The paired viewer and native console use one kernel telemetry contract.
+        status, _, body=self.request("/api/v1/status")
+        self.assertEqual(status,200)
+        snapshot=json.loads(body)
+        measured=snapshot["host_telemetry"]
+        self.assertEqual(measured["schema"],1)
+        self.assertGreater(measured["uptime_ms"],0)
+        used,total=measured["memory_bytes"]
+        self.assertGreater(total,0)
+        self.assertLessEqual(used,total)
+        active,all_ticks=measured["cpu_ticks"]
+        self.assertLessEqual(active,all_ticks)
+        self.assertFalse(snapshot["control"]["dispatch_enabled"])
         self.assertEqual(self.request("/api/v1/status",method="POST")[0],405)
         self.assertEqual(self.request("/api/v1/admin")[0],404)
         self.assertEqual(self.request("/assets/../ca.key")[0],404)

@@ -34,8 +34,8 @@ export function makeDebianSharedTransport({native, invokeNative, location, fetch
     return value;
     };
     if(name==="worker_system_settings") {
-      const [system,setup]=await Promise.all([get("/api/v1/system"),get("/api/v1/setup")]);
-      return {system,setup};
+      const [system,setup,runtime]=await Promise.all([get("/api/v1/system"),get("/api/v1/setup"),get("/api/v1/runtime")]);
+      return {system,setup,runtime};
     }
     return get(group[action]);
   };

@@ -1,5 +1,6 @@
 pub mod setup;
 pub mod sense;
+pub mod telemetry;
 pub mod virtualization_preflight;
 use sense::Host;
 
@@ -38,11 +39,13 @@ pub fn worker_snapshot_with_control(host:&Host, status:microrunner_status_wire::
     let ram = host.memory_mib.map(|(a,t)| format!("{a} MiB available of {t} MiB"))
         .unwrap_or_else(|| "RAM not measured".into());
     let info = format!("{} | {} | {} | {}", host.distro, host.environment, host.arch, ram);
-    format!(r#"{{"capabilities":{{}},"pairing":{{"linked":false,"status":{}}},"control":{{"state":{},"production":false,"dispatch_enabled":false}},"services":{{"rows":[]}},"network":{{"profiles":[],"status":"No tunnel connected by this build"}},"jobs":{{"history":"","status":"Job engine not connected"}},"health":{{"local":{}}}}}"#, quote(status.label()), quote(status.key()), quote(&info))
+    let measured=telemetry::collect();
+    let uptime=measured.uptime_ms.map(|n|(n/1000).to_string()).unwrap_or_else(||"null".into());
+    format!(r#"{{"capabilities":{{}},"pairing":{{"linked":false,"status":{}}},"control":{{"state":{},"production":false,"dispatch_enabled":false,"dispatch_reported":false}},"services":{{"rows":[],"known":false}},"network":{{"profiles":[],"known":false,"status":"Tunnel state not reported"}},"jobs":{{"history":"","status":"Job engine not connected"}},"health":{{"local":{},"uptime_seconds":{}}},"host_telemetry":{}}}"#, quote(status.label()), quote(status.key()), quote(&info),uptime,measured.json)
 }
 
 pub fn runtime_snapshot(host: &Host) -> String {
-    format!(r#"{{"environment":{},"podman_detected":{},"cgroup_v2":{},"kvm_device_present":{},"qualification":"not_run","tiny_linux":{}}}"#,
+    format!(r#"{{"environment":{},"podman_detected":{},"cgroup_v2":{},"kvm_device_present":{},"qualification":"not_reported","tiny_linux":{}}}"#,
         quote(host.environment),host.podman_detected,host.cgroup_v2,host.kvm_device_present,
         virtualization_preflight::collect(host).json())
 }

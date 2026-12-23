@@ -49,15 +49,18 @@ const receiveLines = computed(() => spark((p) => p.receive_bps, bandwidthScale.v
 const sendLines = computed(() => spark((p) => p.send_bps, bandwidthScale.value));
 const internet = computed(() => {
   const state = current.value?.internet;
-  if (state === 'connected') return { title:'Connected', tone:'good', detail:'Internet access reported by Windows' };
-  if (state === 'limited') return { title:'Limited', tone:'warn', detail:'Windows did not confirm internet access' };
-  if (state === 'disconnected') return { title:'Disconnected', tone:'warn', detail:'No connection reported by Windows' };
-  return { title:'Not measured', tone:'', detail:'No fresh Windows connectivity sample' };
+  if (state === 'connected') return { title:'Connected', tone:'good', detail:'Verified Worker connection to Kamaji' };
+  if (state === 'limited') return { title:'Limited', tone:'warn', detail:'Worker did not confirm internet access' };
+  if (state === 'disconnected') return { title:'Disconnected', tone:'warn', detail:'No connection reported by Worker' };
+  return { title:'Not measured', tone:'', detail:'No fresh Worker connectivity sample' };
 });
 const kamaji = computed(() => {
   const h = props.snapshot?.health;
   const seconds = h?.heartbeat_age_seconds;
   const rtt = goodNumber(h?.heartbeat_round_trip_ms) ? ' · ' + Math.round(h.heartbeat_round_trip_ms) + ' ms round trip' : '';
+  if(props.snapshot?.kamaji_checkin?.state==='checking') return {title:'Checked in',tone:'good',detail:'Kamaji acknowledged the latest Worker connection'};
+  if(props.snapshot?.kamaji_checkin?.state==='stale') return {title:'Check-in stale',tone:'warn',detail:'No fresh Kamaji acknowledgement'};
+  if(props.snapshot?.kamaji_checkin?.state==='unconfirmed') return {title:'Unconfirmed',tone:'warn',detail:'Kamaji did not acknowledge the latest check-in'};
   if (!props.snapshot?.pairing?.linked) {
     return { title:'Not linked', tone:'warn', detail:'Use Pairing to connect to Kamaji' };
   }
