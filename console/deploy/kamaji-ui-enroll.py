@@ -434,6 +434,41 @@ def prepare_relink_request(api,d,req,clock):
     return resume_relink_request(api,d,clock)
 
 
+def maintain_transport(api,d,clock=lambda: int(time.time())):
+    """Renew only the authenticated transport inside its existing authorization."""
+    with d.locked():
+        session=d.session()
+        if set(session)!={"worker_id","credential"}:return "not_linked"
+        key=d.key();ident=enrolled_id(key)
+        if session["worker_id"]!=ident:raise Refused("service_unavailable")
+        session=dict(session)
+    token=session["credential"]
+    def request(command,scope):
+        stamp=clock()
+        signed=key.sign(f"microrunner-enrollment-lease-v1\\0{token}\\0{stamp}\\0{scope}".encode("ascii"))
+        proof=f"{stamp}."+base64.urlsafe_b64encode(signed).decode("ascii").rstrip("=")
+        view=fixed_post(api["HTTPS"](),"/worker/v1/enrollment-lease",command,200,token,proof)
+        names={"worker_id","credential_until","authorization_until","transport_generation","transport_mode","server_time"}
+        if (type(view) is not dict or set(view)!=names or view["worker_id"]!=ident
+                or view["transport_mode"] not in ("legacy","rotating")
+                or any(type(view[k]) is not int or not 0<=view[k]<2**53 for k in ("credential_until","authorization_until","transport_generation","server_time"))
+                or view["credential_until"]>view["authorization_until"]):
+            raise Refused("service_unavailable")
+        return view
+    view=request({"action":"transport_status"},"transport_status")
+    if view["transport_mode"]=="legacy":return "legacy_unchanged"
+    if view["authorization_until"]<=view["server_time"]:return "lease_expired"
+    if view["credential_until"]<=view["server_time"]:return "transport_expired"
+    if view["credential_until"]-view["server_time"]>43200:return "current"
+    with d.locked():
+        if d.session()!=session:return "changed"
+    renewed=request({"action":"renew_transport","expected_generation":view["transport_generation"]},
+                    "renew_transport:"+str(view["transport_generation"]))
+    if renewed["authorization_until"]!=view["authorization_until"] or renewed["transport_generation"]!=view["transport_generation"]:
+        raise Refused("service_unavailable")
+    return "renewed" if renewed["credential_until"]>view["credential_until"] else "current"
+
+
 def claim_pending(api, d, clock=lambda: int(time.time())):
     """Claim only the already-verified local request and persist before check-in.
 

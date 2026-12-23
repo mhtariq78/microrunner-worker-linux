@@ -233,6 +233,32 @@ class Test(unittest.TestCase):
         self.assertEqual("checking",self.do("approval"))
         self.assertFalse(held)
 
+    def test_transport_renewal_is_signed_and_never_changes_enrollment(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from hashlib import sha256
+        real=Ed25519PrivateKey.generate()
+        ident=sha256(real.public_key().public_bytes_raw()).hexdigest()[:32]
+        self.d.old={"worker_id":ident,"credential":"t"*43}
+        self.d.key=lambda:real
+        current=dict(worker_id=ident,credential_until=1000+60,authorization_until=1000+86400*7,
+                     transport_generation=5,transport_mode="rotating",server_time=1000)
+        calls=[]
+        def fixed(net,path,body,wanted,token,proof):
+            self.assertEqual(path,"/worker/v1/enrollment-lease")
+            self.assertEqual(token,"t"*43)
+            stamp,sig=proof.split(".")
+            import base64
+            scope=body["action"] if body["action"]=="transport_status" else "renew_transport:5"
+            real.public_key().verify(base64.urlsafe_b64decode(sig+"=="),
+              f"microrunner-enrollment-lease-v1\\0{token}\\0{stamp}\\0{scope}".encode("ascii"))
+            calls.append(body)
+            return current if len(calls)==1 else {**current,"credential_until":1000+86400}
+        before=dict(self.d.old)
+        with patch.object(sut,"fixed_post",side_effect=fixed):
+            self.assertEqual(sut.maintain_transport(self.net,self.d,lambda:1000),"renewed")
+        self.assertEqual(calls,[{"action":"transport_status"},{"action":"renew_transport","expected_generation":5}])
+        self.assertEqual(self.d.old,before)
+
     def test_same_device_request_uses_private_commitment_path_no_code(self):
         sent=[]
         def relink(key,email,now,pending,net):

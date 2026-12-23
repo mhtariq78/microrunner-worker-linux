@@ -102,6 +102,10 @@ class DebianWorkerControl(unittest.TestCase):
         self.assertEqual(control.connection_tick(storage,lambda:None,lambda s,_:"ready",
                          lambda _:{"state":"expired"}),"ready")
         self.assertEqual(saved["credential"],"unchanged")
+        def unavailable():raise OSError("old or disabled renewal endpoint")
+        self.assertEqual(control.connection_tick(storage,lambda:None,lambda s,_:"ready",
+                         lambda _:{"state":"expired"},unavailable),"ready")
+        self.assertEqual(saved["credential"],"unchanged")
 
     def test_pending_enrollment_never_calls_kamaji(self):
         from contextlib import nullcontext

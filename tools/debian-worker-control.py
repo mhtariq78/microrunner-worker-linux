@@ -8,6 +8,7 @@ import platform
 import signal
 import sys
 import stat
+from time import monotonic
 from threading import Event
 
 NORMAL_SECONDS = 20
@@ -35,7 +36,7 @@ def step(directory, net, heartbeat):
     return state
 
 
-def connection_tick(directory, net_factory, heartbeat, claim):
+def connection_tick(directory, net_factory, heartbeat, claim, maintain=lambda:None):
     # The local UI has already persisted an email-verified pending request.
     # The control service may finish only that request. Kamaji still decides
     # approval; never send a code or create an identity from the daemon.
@@ -48,6 +49,10 @@ def connection_tick(directory, net_factory, heartbeat, claim):
     with directory.locked():
         registered = set(directory.session()) == {"worker_id", "credential"}
     if registered:
+        # An unavailable legacy/disabled renewal endpoint never interrupts
+        # normal enrollment heartbeat or changes the current lease.
+        try:maintain()
+        except (OSError,ValueError,http.client.HTTPException):pass
         return step(directory, net_factory(), heartbeat)
     if state in ("pending_approval", "code_sent", "rejected", "expired", "not_linked"):
         return state
@@ -101,8 +106,16 @@ def main():
         # alive rather than preventing an already linked Worker from starting.
         update = lambda: step(directory,link.HTTPS(),link.heartbeat)
     else:
+        next_maintenance=0.0
+        def maintain():
+            nonlocal next_maintenance
+            now=monotonic()
+            if now<next_maintenance:return
+            next_maintenance=now+300
+            if callable(getattr(broker,"maintain_transport",None)):
+                broker.maintain_transport(vars(link),directory)
         update = lambda: connection_tick(directory,link.HTTPS,link.heartbeat,
-                                         lambda d:broker.claim_pending(vars(link),d))
+                                         lambda d:broker.claim_pending(vars(link),d),maintain)
     supervise(update,stop,lambda state:print(state,flush=True))
     return 0
 
