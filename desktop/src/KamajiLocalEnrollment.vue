@@ -3,13 +3,19 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { localKamajiEnrollment } from './linux-bridge.js';
 import { worker } from './worker-api.js';
 import EnrollmentLease from './EnrollmentLease.vue';
+import {connectionProfile,readyProfile,canRetryEnrollment} from './connection-profile.js';
 
 // This component is mounted only by the local Tauri window.
-const emit=defineEmits(['connected','lease-checked']);
+const emit=defineEmits(['connected','lease-checked','edit-profile']);
 const props=defineProps({checking:Boolean,lastCheckIn:{type:String,default:'Not verified yet'}});
-const model=ref(null), email=ref(''), code=ref(''), busy=ref(false), error=ref('');
-const profile=ref({worker_name:'',operator_name:'',phone:'',city:'',country:'',site:'',address:''});
-const contact=[['phone','Phone',48],['city','City',80],['country','Country',80],['site','Site',96],['address','Address',400]];
+const model=ref(null), code=ref(''), busy=ref(false), error=ref('');
+const profile=ref(null), profileError=ref(''), retryable=ref(false);
+const profileReady=computed(()=>readyProfile(profile.value));
+async function readSavedProfile(){
+  profileError.value='';
+  try{ profile.value=connectionProfile(await worker.settings({action:'snapshot'})); }
+  catch{ profile.value=null;profileError.value='Could not read the saved Worker Profile. Open Settings.'; }
+}
 const askLease=ref(false), unit=ref('months'), amount=ref(1), expiry=ref('notify_and_relink');
 const max=computed(()=>unit.value==='years'?3:36);
 const leaseValid=computed(()=>!askLease.value || (Number.isInteger(amount.value) && amount.value>=1 && amount.value<=max.value));
@@ -17,8 +23,8 @@ const copy={
   not_linked:'Send a code to the verified operator email to connect this Worker.',
   registered:'Use the same Worker identity to check or renew the connection.',
   code_sent:'Open the Kamaji email, copy its verification code, and paste it below.',
-  pending_approval:'Approve this exact Worker in Kamaji Admin, then check approval here.',
-  checking:'Kamaji accepted the check-in. Job dispatch is off.',
+  pending_approval:'Waiting for Kamaji Admin approval. Status updates automatically.',
+  checking:'Kamaji accepted the check-in. Hosting eligibility is checked separately.',
   rejected:'Kamaji Admin declined the request. No credential was changed.',
   expired:'The verification or approval window expired. Request a fresh code.',
 };
@@ -41,13 +47,13 @@ const confirmed=computed(()=>props.checking||phase.value==='checking');
 const canStart=computed(()=>!confirmed.value && !!model.value && ['not_linked','registered','rejected','expired'].includes(phase.value));
 async function run(action, data={}) {
   if(busy.value) return;
-  busy.value=true; error.value='';
+  busy.value=true; error.value=''; retryable.value=false;
   try {
     const result=await (action==='request'
       ? worker.requestPairingEmail(data.email,data.profile,data.requested_lease)
       : action==='verify'?worker.verifyPairingCode(data.code)
       : localKamajiEnrollment({action,...data}));
-    if(errors[result?.state]) { error.value=errors[result.state]; return; }
+    if(errors[result?.state]) { error.value=errors[result.state]; retryable.value=canRetryEnrollment(action,result.state); return; }
     if(!Object.hasOwn(copy,result?.state)) throw new Error('Could not read Kamaji enrollment.');
     model.value=result;
     if(result.state==='checking') emit('connected');
@@ -55,10 +61,12 @@ async function run(action, data={}) {
     error.value=String(e?.message ?? e);
   } finally { busy.value=false; }
 }
-function sendCode(){
-  if(!leaseValid.value)return;
-  const address=email.value.trim();
-  const fields={email:address,profile:{...profile.value,email:address}};
+async function sendCode(){
+  if(busy.value||!leaseValid.value)return;
+  await readSavedProfile();
+  if(!profileReady.value){profileError.value='Complete and save Worker Profile in Settings first.';return;}
+  const address=profile.value.email;
+  const fields={email:address,profile:profile.value};
   if(askLease.value)fields.requested_lease={unit:unit.value,amount:amount.value,on_expiry:expiry.value};
   return run('request',fields);
 }
@@ -69,10 +77,12 @@ async function verify() {
 }
 let approvalTimer;
 onMounted(()=>{
+  void readSavedProfile();
   void run('status');
   approvalTimer=setInterval(()=>{
-    if(phase.value==='pending_approval' && !error.value) void run('approval');
-  },8000);
+    if(phase.value==='pending_approval' && (!error.value||retryable.value)) void run('approval');
+    else if(!model.value && retryable.value) void run('status');
+  },3000);
 });
 onUnmounted(()=>clearInterval(approvalTimer));
 </script>
@@ -89,13 +99,10 @@ onUnmounted(()=>clearInterval(approvalTimer));
     <p v-else-if="model&&!confirmed" class="note" role="status">{{ copy[phase] }}</p>
     <p v-if="error" class="note" role="alert">{{ error }}</p>
     <form v-if="canStart" class="fields" @submit.prevent="sendCode">
-      <label><span>Worker display name</span><input v-model="profile.worker_name" maxlength="96" required></label>
-      <label><span>Operator name</span><input v-model="profile.operator_name" maxlength="96" required></label>
-      <label><span>Operator email</span><input v-model="email" type="email" maxlength="254" required></label>
-      <details>
-        <summary>Optional contact details</summary>
-        <label v-for="[key,label,maxLength] of contact" :key="key"><span>{{label}}</span><input v-model="profile[key]" :maxlength="maxLength"></label>
-      </details>
+      <div class="row"><strong>Worker</strong><span>{{profile?.worker_name||'Profile not complete'}}</span></div>
+      <div class="row"><strong>Operator</strong><span>{{profile?.operator_name||'Not set'}} · {{profile?.email||'Email not set'}}</span></div>
+      <button class="secondary" type="button" @click="emit('edit-profile')">Edit Worker Profile in Settings</button>
+      <p v-if="profileError||!profileReady" class="note" role="status">{{profileError||'Complete and save Worker Profile in Settings first.'}}</p>
       <details>
         <summary>Request an enrollment lease (optional)</summary>
         <label class="check"><input v-model="askLease" type="checkbox"> Include a lease request</label>
@@ -107,16 +114,14 @@ onUnmounted(()=>clearInterval(approvalTimer));
         </template>
       </details>
       <div class="actions">
-        <button :disabled="busy||!leaseValid">{{ model.relink?'Send relink code':'Send verification code' }}</button>
+        <button :disabled="busy||!leaseValid||!profileReady">{{ model.relink?'Send relink code':'Send verification code' }}</button>
       </div>
     </form>
     <form v-if="phase==='code_sent'" class="fields" @submit.prevent="verify">
       <label><span>Verification code</span><input v-model="code" type="text" maxlength="64" autocomplete="one-time-code" :spellcheck="false" autocapitalize="characters" required></label>
       <div class="actions"><button :disabled="busy">Verify code</button></div>
     </form>
-    <div v-if="phase==='pending_approval'" class="actions">
-      <button type="button" :disabled="busy" @click="run('approval')">Check Kamaji approval</button>
-    </div>
+    <div v-if="phase==='pending_approval'" class="note" role="status">{{busy?'Checking approval…':'Waiting for approval'}}</div>
     <EnrollmentLease v-if="model?.relink||phase==='checking'" :key="phase==='checking'?'current':'known'" @checked="emit('lease-checked',$event)"/>
   </section>
 </template>

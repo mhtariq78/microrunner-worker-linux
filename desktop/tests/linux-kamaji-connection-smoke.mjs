@@ -25,12 +25,16 @@ try {
   await page.addInitScript(({worker,runtime})=>{
     window.isTauri=true;
     const id='a'.repeat(27)+'97a65';
-    let phase='registered';
+    let phase='registered', attempts=0;
     window.enrollmentActions=[];
     window.__TAURI_INTERNALS__={invoke:async(name,args)=>{
       if(name==='worker_command') return phase==='checking'?{...worker,pairing:{linked:false},
         control:{dispatch_enabled:false},kamaji_checkin:{state:'checking',last_verified_epoch:Math.floor(Date.now()/1000)}}:worker;
       if(name==='worker_runtime_settings') return runtime;
+      if(name==='worker_settings') {
+        if(args.command.action!=='snapshot')throw new Error('Connection must not write Settings');
+        return {doc:{version:1,profile:{worker_name:'Preview',operator_name:'Operator',email:'operator@test.local',phone:'',city:'',country:'',site:'',address:''},tunnels:[]},path:null,autosave:false,last_saved:1838253600};
+      }
       if(name==='kamaji_enrollment') {
         const cmd=args.command;
         window.enrollmentActions.push(cmd.action);
@@ -56,7 +60,10 @@ try {
           phase='code_sent';
         }
         if(cmd.action==='verify' && cmd.code==='A'.repeat(26)) phase='pending_approval';
-        if(cmd.action==='approval') phase='checking';
+        if(cmd.action==='approval') {
+          if(++attempts===1)return {state:'busy',worker_id:null,relink:false};
+          phase='checking';
+        }
         return {state:phase,worker_id:id,relink:true};
       }
       throw new Error('Fixture endpoint unavailable.');
@@ -72,9 +79,13 @@ try {
     assert.ok(await page.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Clipped pane: '+tab);
   }
   await nav.getByRole('button',{name:'Connection',exact:true}).click();
-  await page.getByLabel('Worker display name').fill('Preview');
-  await page.getByLabel('Operator name').fill('Operator');
-  await page.getByLabel('Operator email').fill('operator@test.local');
+  await page.getByText('Preview',{exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Worker display name').count(),0);
+  assert.equal(await page.getByLabel('Operator email').count(),0);
+  await page.getByRole('button',{name:'Edit Worker Profile in Settings'}).click();
+  await page.getByRole('heading',{name:'Worker profile'}).waitFor();
+  assert.equal(await page.getByLabel('Worker display name').inputValue(),'Preview');
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
   await page.getByText('Request an enrollment lease (optional)',{exact:true}).click();
   await page.getByLabel('Include a lease request').check();
   await page.getByLabel('Requested unit').selectOption('years');
@@ -82,11 +93,12 @@ try {
   await page.getByRole('button',{name:'Send relink code'}).click();
   await page.getByRole('textbox',{name:'Verification code'}).fill('aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa');
   await page.getByRole('button',{name:'Verify code'}).click();
-  await page.getByText('Approve this exact Worker',{exact:false}).waitFor();
-  await page.getByRole('button',{name:'Check Kamaji approval'}).click();
+  await page.getByText('Waiting for Kamaji Admin approval.',{exact:false}).waitFor();
+  await page.getByText('The Worker is checking in. Try again shortly.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Check Kamaji approval'}).count(),0);
   await page.getByRole('heading',{name:'Kamaji enrollment'}).locator('..').getByText('Checking in',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Send relink code'}).count(),0);
-  assert.deepEqual(await page.evaluate(()=>window.enrollmentActions.filter(x=>!['lease','status'].includes(x))),['request','verify','approval']);
+  assert.deepEqual(await page.evaluate(()=>window.enrollmentActions.filter(x=>!['lease','status'].includes(x))),['request','verify','approval','approval']);
   assert.equal(await page.getByText('Worker ID',{exact:true}).count(),0);
   const lease=page.getByRole('region',{name:'Enrollment lease'});
   await lease.getByRole('button',{name:'Refresh lease'}).click();

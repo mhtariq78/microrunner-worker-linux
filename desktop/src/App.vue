@@ -13,6 +13,7 @@ import NetworkInterfaceDialog from './NetworkInterfaceDialog.vue';
 import WorkerSettings from './WorkerSettings.vue';
 import EnrollmentLease from './EnrollmentLease.vue';
 import KamajiLocalEnrollment from './KamajiLocalEnrollment.vue';
+import {connectionProfile,readyProfile} from './connection-profile.js';
 import ServiceRuntime from './ServiceRuntime.vue';
 import ServiceLaneDetails from './ServiceLaneDetails.vue';
 import PrivateTestPreferences from './PrivateTestPreferences.vue';
@@ -82,11 +83,11 @@ const nextStep=computed(()=>!snap.value?{title:'Waiting for worker',detail:'Open
 
 const networkView=ref('Saved profiles');
 const tab=ref(tabs[0]), snap=shallowRef(null), error=ref(''), busy=ref(false);
-const operatorProfile=ref({worker_name:'',operator_name:'',email:'',phone:'',city:'',country:'',site:'',address:''});
-const connectionFields=[['worker_name','Worker display name',96],['operator_name','Operator name',96],['phone','Contact number',48],['city','City',80],['country','Country',80],['site','Site label',96],['address','Address',400]];
+const operatorProfile=ref(null);
+const profileReady=computed(()=>readyProfile(operatorProfile.value));
 const initialLease=ref(false), initialUnit=ref('months'), initialAmount=ref(1), initialOnExpiry=ref('notify_and_relink');
 const initialMax=computed(()=>initialUnit.value==='years'?3:36);
-const showConnectionCode=ref(false), email=ref(''), code=ref(''), provider=ref('tailscale_funnel'), filter=ref('');
+const showConnectionCode=ref(false), code=ref(''), provider=ref('tailscale_funnel'), filter=ref('');
 const profileId=ref(null), description=ref(''), endpoint=ref(''), providerEntry=ref(''), removeCandidate=ref(null), profileOutcome=ref('');
 const cloudflareSetup=computed(()=>provider.value==='cloudflare');
 const chosenConnector=ref(null), lifecycleConfirm=ref(''), lifecycleDialog=ref(null);
@@ -359,18 +360,18 @@ async function stageAgreement(row,event){
 }
 async function sendConnection(){
  if(!allow('pairing'))return;
- const profile={...operatorProfile.value,email:email.value.trim()};
  if(initialLease.value&&(!Number.isInteger(initialAmount.value)||initialAmount.value<1||initialAmount.value>initialMax.value))return;
  const requestedLease=initialLease.value?{unit:initialUnit.value,amount:initialAmount.value,on_expiry:initialOnExpiry.value}:null;
  try {
-   const state=await worker.settings({action:'snapshot'});
-   await worker.settings({action:'update',doc:{...state.doc,profile}});
+   const profile=connectionProfile(await worker.settings({action:'snapshot'}));
+   operatorProfile.value=profile;
+   if(!readyProfile(profile)){error.value='Complete and save Worker Profile in Settings first.';return;}
    if(await run(()=>worker.requestPairingEmail(profile.email,profile,requestedLease)))showConnectionCode.value=true;
  }catch(e){error.value=String(e?.message??e);}
 }
 watch(tab,async next=>{
- if(next!=='Pairing'||operatorProfile.value.worker_name||email.value)return;
- try{const p=(await worker.settings({action:'snapshot'})).doc.profile;if(tab.value==='Pairing'&&!operatorProfile.value.worker_name&&!email.value){operatorProfile.value=p;email.value=p.email}}catch{}
+ if(next!=='Pairing'||nativeDesktop)return;
+ try{const p=connectionProfile(await worker.settings({action:'snapshot'}));if(tab.value==='Pairing')operatorProfile.value=p;}catch{operatorProfile.value=null;}
 });
 const internetMarker=computed(()=>{
  const s=snap.value;
@@ -503,19 +504,19 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
  <article class="surface"><div class="surface-heading"><h3>Route evidence</h3><span class="pill">Reported status</span></div><p class="route-evidence">{{value(snap?.network?.status,'No verified route information yet.')}}</p><p class="note">An active connector alone does not confirm customer reachability.</p><p v-if="snap?.network?.tailscale?.error_phase" class="note" role="status">{{snap.network.tailscale.status}}</p><div class="actions"><button class="secondary" type="button" @click="switchTab('Tunnels')">Inspect tunnels &#8594;</button></div></article></div>
 </section>
 <section v-if="tab==='Pairing'" class="content-sized">
- <KamajiLocalEnrollment v-if="nativeDesktop" :checking="snap?.kamaji_checkin?.state==='checking'" :last-check-in="checkinLabel" @connected="enrollmentConfirmed" @lease-checked="readLeaseNotice" />
+ <KamajiLocalEnrollment v-if="nativeDesktop" :checking="snap?.kamaji_checkin?.state==='checking'" :last-check-in="checkinLabel" @connected="enrollmentConfirmed" @lease-checked="readLeaseNotice" @edit-profile="switchTab('Settings')" />
  <template v-else>
   <div class="row"><strong>Connection</strong><span role="status">{{connectionStatus}}</span></div>
   <div class="row"><strong>Last verified check-in</strong><span>{{checkinLabel}}</span></div>
  </template>
  <EnrollmentLease v-if="!nativeDesktop && (linked || leaseStatus)" :key="workerId" @checked="readLeaseNotice"/>
- <p v-if="!linked && snap?.pairing?.pending" class="note">Kamaji is waiting for Admin approval. Leave the app open to check automatically.</p>
- <template v-else-if="!linked && cap('pairing')">
+ <p v-if="!nativeDesktop && !linked && snap?.pairing?.pending" class="note">Kamaji is waiting for Admin approval. Leave the app open to check automatically.</p>
+ <template v-else-if="!nativeDesktop && !linked && cap('pairing')">
   <p class="lead">Enter the device admin’s details. We’ll send a verification code to their email before Kamaji reviews the request.</p>
   <form v-if="!showConnectionCode" class="fields" @submit.prevent="sendConnection()">
-   <label v-for="[key,label,max] of connectionFields.slice(0,2)" :key="key"><span>{{label}}</span><input v-model="operatorProfile[key]" :maxlength="max" required></label>
-   <label><span>Operator email</span><input v-model="email" type="email" maxlength="254" required></label>
-   <details><summary>Optional contact details</summary><label v-for="[key,label,max] of connectionFields.slice(2)" :key="key"><span>{{label}}</span><input v-model="operatorProfile[key]" :maxlength="max"></label></details>
+   <div class="row"><strong>Worker</strong><span>{{operatorProfile?.worker_name||'Profile not complete'}}</span></div>
+   <div class="row"><strong>Operator</strong><span>{{operatorProfile?.operator_name||'Not set'}} · {{operatorProfile?.email||'Email not set'}}</span></div>
+   <button class="secondary" type="button" @click="switchTab('Settings')">Edit Worker Profile in Settings</button>
    <details class="initial-lease"><summary>Request an enrollment lease (optional)</summary>
     <label class="choice"><input type="checkbox" v-model="initialLease"> Include a lease request</label>
     <template v-if="initialLease">
@@ -527,7 +528,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
      </div>
     </template>
    </details>
-   <div class="actions"><button :disabled="!allow('pairing')||snap?.pairing?.busy">Send verification code</button>
+   <div class="actions"><button :disabled="!allow('pairing')||snap?.pairing?.busy||!profileReady">Send verification code</button>
     <button class="secondary" type="button" @click="showConnectionCode=true">I already have a code</button></div>
   </form>
   <form v-else class="fields" @submit.prevent="sendPair">
@@ -539,7 +540,7 @@ onUnmounted(()=>{clearInterval(timer);clearTimeout(leaseTimer);});
    <button type="button" :disabled="!allow('pairing')||snap?.pairing?.busy" @click="run(worker.requestAutoEnrollment)">Request Admin enrollment</button>
   </details>
  </template>
- <div v-if="snap?.pairing?.pending && snap?.pairing?.approval_code" class="row"><div><strong>Kamaji approval code</strong><small class="item-sub">Use this code for the same Worker ID in your Kamaji admin panel.</small></div><code>{{snap.pairing.approval_code}}</code></div>
+ <div v-if="!nativeDesktop && snap?.pairing?.pending && snap?.pairing?.approval_code" class="row"><div><strong>Kamaji approval code</strong><small class="item-sub">Use this code for the same Worker ID in your Kamaji admin panel.</small></div><code>{{snap.pairing.approval_code}}</code></div>
 </section>
 <section v-if="tab==='Services & agreement'" class="agreements-panel">
  <div class="agreement-grid">
