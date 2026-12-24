@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "baseline": "41471c17b70f0b8bca1315db5e0701cbed6453ea",
+  "classification": "candidate identical bytes; no deletion authorized",
+  "groups": [
+    {
+      "status": "P1/P3_REVIEW_ONLY",
+      "blob": "3269912c7db60dfed89368da594e1169dd26180c",
+      "paths": [
+        "console/deploy/microrunner-virtualization-local@.service",
+        "console/deploy/microrunner-virtualization-native@.service",
+        "console/deploy/microrunner-virtualization-remote@.service"
+      ]
+    }
+  ]
+}
