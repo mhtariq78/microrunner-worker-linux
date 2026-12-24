@@ -18,11 +18,13 @@ import time
 VIEWER = "microrunner-worker-ui-https.service"
 WATCH = ("microrunner-debian-batch.service", "microrunner-debian-control.service")
 RUNTIME = Path("/run/microrunner-ui-trial")
-DROPIN = Path("/etc/systemd/system") / (VIEWER+".d") / "50-microrunner-versioned-viewer.conf"
+DROPIN = Path("/etc/systemd/system") / (VIEWER+".d") / "90-microrunner-versioned-viewer.conf"
 BASE = Path("/opt/microrunner")
 HEX = re.compile(r"[a-f0-9]{64}")
 NONCE = re.compile(r"[a-f0-9]{16}")
-OLD = "/usr/local/bin/microrunner serve-https ${MR_WORKER_HTTPS_BIND} ${MR_WORKER_HTTPS_HOSTNAME} /opt/microrunner/https-ui/dist %d/tls.crt %d/tls.key %d/operator-ca.pem %d/operator-pins"
+DEFAULT_OLD = "/usr/local/bin/microrunner"
+ALTERNATE_OLD = "/usr/lib/microrunner/worker-lan-https"
+OLD = DEFAULT_OLD + " serve-https ${MR_WORKER_HTTPS_BIND} ${MR_WORKER_HTTPS_HOSTNAME} /opt/microrunner/https-ui/dist %d/tls.crt %d/tls.key %d/operator-ca.pem %d/operator-pins"
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -59,20 +61,56 @@ def watchers():
             out[unit]=pid
     return out
 
-def live_viewer(expected):
-    data=properties(VIEWER)
-    if data.get("ActiveState")!="active":
-        raise ValueError("Existing Worker viewer is not active")
-    pid=int(data.get("MainPID","0"))
-    if pid<=1 or Path(f"/proc/{pid}/exe").resolve(strict=True)!=Path(expected):
-        raise ValueError("Unexpected Worker viewer executable")
-    return data
+def process_executable(pid):
+    return Path(f"/proc/{pid}/exe").resolve(strict=True)
 
-def old_viewer():
-    data=live_viewer("/usr/local/bin/microrunner")
+def loaded_executable(data):
+    raw=data.get("ExecStart","")
+    m=re.search(r"(?:^|\{\s*|; )path=([^;]+?)\s*;",raw)
+    return m.group(1).strip() if m else None
+
+def live_viewer(expected,timeout=12):
+    """Type=simple can report started before the systemd child execs.
+    Never accept a different loaded unit command or merely active state.
+    Require two consecutive observations of the exact executable and PID.
+    """
+    expected=Path(expected)
+    deadline=time.monotonic()+timeout
+    last=None
+    while True:
+        data=properties(VIEWER)
+        if loaded_executable(data)!=str(expected):
+            raise ValueError("Loaded viewer entrypoint differs; review drop-in precedence")
+        pid=int(data.get("MainPID","0"))
+        seen=None
+        if data.get("ActiveState")=="active" and pid>1:
+            try:
+                if process_executable(pid)==expected:seen=pid
+            except (OSError,RuntimeError):
+                pass
+        if seen is not None and last==seen:return data
+        last=seen
+        if time.monotonic()>=deadline:
+            raise ValueError("Expected viewer executable did not become stable before startup deadline")
+        time.sleep(0.2)
+
+def check_old_pin(path,digest):
+    if path not in (DEFAULT_OLD,ALTERNATE_OLD):
+        raise ValueError("Unreviewed original viewer path")
+    if path==ALTERNATE_OLD and not HEX.fullmatch(digest or ""):
+        raise ValueError("Alternate gateway requires reviewed SHA256")
+    if digest is not None:
+        if not HEX.fullmatch(digest):raise ValueError("Invalid gateway SHA256")
+        original=protected(Path(path),False)
+        if sha(original.read_bytes())!=digest:raise ValueError("Original viewer hash changed")
+
+def old_viewer(path=DEFAULT_OLD,digest=None):
+    check_old_pin(path,digest)
+    data=live_viewer(path)
     raw=data.get("ExecStart","")
     match=re.search(r"(?:^|; )argv\[\]=([^;]+?)\s*;",raw)
-    if not match or match.group(1).strip()!=OLD.replace("%d","/run/credentials/"+VIEWER):
+    command=OLD.replace(DEFAULT_OLD,path,1)
+    if not match or match.group(1).strip()!=command.replace("%d","/run/credentials/"+VIEWER):
         raise ValueError("Existing viewer command differs; inspect actual baseline")
     return data
 
@@ -136,6 +174,8 @@ def write_dropin(raw):
 
 def rollback(s):
     if s["status"] in ("confirmed","rolled-back"):return
+    if s.get("schema")!=2:raise ValueError("Legacy active trial requires its original rollback helper")
+    check_old_pin(s["old_path"],s["old_sha256"])
     if DROPIN.exists() or DROPIN.is_symlink():
         protected(DROPIN,False)
         if sha(DROPIN.read_bytes())!=s["dropin"]:
@@ -143,13 +183,13 @@ def rollback(s):
         DROPIN.unlink()
         system("daemon-reload")
         system("restart",VIEWER)
-        live_viewer("/usr/local/bin/microrunner")
+        live_viewer(s["old_path"])
     elif s["status"]=="active":
         # A restart may have succeeded just before an operator removed the
         # drop-in. Never silently report rollback if the old executable differs.
         system("daemon-reload")
         system("restart",VIEWER)
-        live_viewer("/usr/local/bin/microrunner")
+        live_viewer(s["old_path"])
     s["status"]="rolled-back"
     save(s)
 
@@ -172,7 +212,7 @@ def reviewed_baseline():
           "units":{k:v["config"] for k,v in units.items()}}
     return p,p.stable_digest(data)
 
-def begin(expected,manifest,helper):
+def begin(expected,manifest,helper,old_path=DEFAULT_OLD,old_sha=None):
     for path in RUNTIME.glob("*.json"):
         old=load(path.stem)
         if old and old["status"] in ("armed","active"):
@@ -185,11 +225,11 @@ def begin(expected,manifest,helper):
     raw=expected_dropin(bundle)
     if protected(release/"proposed-viewer.conf",False).read_bytes()!=raw:raise ValueError("Staged viewer plan differs")
     if DROPIN.exists() or DROPIN.is_symlink():raise ValueError("Existing viewer override; do not replace")
-    old_viewer()
+    old_viewer(old_path,old_sha)
     watching=watchers()
     if not watching:raise ValueError("No running Worker control/batch process to preserve")
     nonce=secrets.token_hex(8)
-    s={"nonce":nonce,"status":"armed","dropin":sha(raw),"bundle":str(bundle),"watch":watching,
+    s={"schema":2,"old_path":old_path,"old_sha256":old_sha,"nonce":nonce,"status":"armed","dropin":sha(raw),"bundle":str(bundle),"watch":watching,
        "html":sha((bundle/"dist/index.html").read_bytes()),"expires":int(time.time())+170}
     save(s)
     try:
@@ -230,6 +270,8 @@ def main():
     group.add_argument("--rollback",metavar="NONCE")
     p.add_argument("--baseline-sha256")
     p.add_argument("--manifest-sha256")
+    p.add_argument("--old-viewer-path",choices=(DEFAULT_OLD,ALTERNATE_OLD),default=DEFAULT_OLD)
+    p.add_argument("--old-viewer-sha256",help="Exact reviewed binary digest, required for alternate deployed gateway")
     p.add_argument("--verified-html-sha256",help="Digest measured independently through pre-existing authenticated mTLS")
     a=p.parse_args()
     if os.geteuid()!=0:raise SystemExit("Run reviewed activation helper as root")
@@ -239,7 +281,7 @@ def main():
         if a.begin:
             if not HEX.fullmatch(a.baseline_sha256 or "") or not HEX.fullmatch(a.manifest_sha256 or ""):
                 p.error("Both reviewed baseline and manifest SHA256 required")
-            print(json.dumps(begin(a.baseline_sha256,a.manifest_sha256,helper),sort_keys=True))
+            print(json.dumps(begin(a.baseline_sha256,a.manifest_sha256,helper,a.old_viewer_path,a.old_viewer_sha256),sort_keys=True))
         elif a.confirm:
             if not HEX.fullmatch(a.verified_html_sha256 or ""):p.error("Independent HTTPS HTML digest required")
             print(json.dumps(confirm(a.confirm,a.verified_html_sha256),sort_keys=True))

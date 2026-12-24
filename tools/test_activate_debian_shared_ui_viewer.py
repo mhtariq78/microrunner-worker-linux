@@ -27,7 +27,7 @@ class Trial(unittest.TestCase):
         self.pre=SimpleNamespace(verify_bundle=lambda *_:None)
         values={"BASE":self.base,"RUNTIME":self.runtime,"DROPIN":self.drop,
                 "reviewed_baseline":lambda:(self.pre,self.baseline),
-                "old_viewer":lambda:None,"watchers":lambda:{"job":123},
+                "old_viewer":lambda *_:None,"check_old_pin":lambda *_:None,"watchers":lambda:{"job":123},
                 "arm_rollback":lambda n,h:self.events.append(("arm",n)),
                 "system":lambda *args,**kwargs:self.events.append(args),
                 "live_viewer":lambda p:self.events.append(("verify",str(p)))}
@@ -73,4 +73,23 @@ class Trial(unittest.TestCase):
             self.assertEqual(self.events,[])
             self.assertEqual([a.load(p.stem)["status"] for p in self.runtime.glob("*.json")],["rolled-back"])
 
+class StartupEvidence(unittest.TestCase):
+    expected=Path("/opt/microrunner/ui-release/example/microrunner")
+    def row(self,pid=91,path=None,state="active"):
+        path=path or str(self.expected)
+        return {"ActiveState":state,"MainPID":str(pid),"ExecStart":"{ path="+path+" ; argv[]=test ; }"}
+    def test_waits_for_exec_and_stable_pid(self):
+        rows=[self.row(),self.row(),self.row(92),self.row(92)]
+        with patch.object(a,"properties",side_effect=rows),patch.object(a,"process_executable",side_effect=[Path("/usr/lib/systemd/systemd"),self.expected,self.expected,self.expected]),patch.object(a.time,"sleep"):
+            self.assertEqual(a.live_viewer(self.expected)["MainPID"],"92")
+    def test_rejects_overriding_loaded_path_immediately(self):
+        with patch.object(a,"properties",return_value=self.row(path="/wrong")),patch.object(a,"process_executable") as probe:
+            with self.assertRaisesRegex(ValueError,"Loaded viewer entrypoint differs"):a.live_viewer(self.expected)
+            probe.assert_not_called()
+    def test_never_accepts_a_stale_or_incorrect_executable(self):
+        with patch.object(a,"properties",return_value=self.row()),patch.object(a,"process_executable",return_value=Path("/wrong")),patch.object(a.time,"monotonic",side_effect=[0,13]):
+            with self.assertRaisesRegex(ValueError,"startup deadline"):a.live_viewer(self.expected)
+    def test_alternate_old_requires_exact_pin(self):
+        with self.assertRaisesRegex(ValueError,"requires reviewed SHA256"):a.check_old_pin(a.ALTERNATE_OLD,None)
+        with self.assertRaisesRegex(ValueError,"Unreviewed original viewer path"):a.check_old_pin("/wrong","a"*64)
 if __name__=="__main__":unittest.main()
