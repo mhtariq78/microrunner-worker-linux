@@ -18,3 +18,35 @@ A narrowly adapted first real trial at 19:41 PKT failed closed when the new exec
 ## Validation
 
 15 isolated WSL tests passed, including real SSH Ed25519 signatures, fail-closed startup, stale/wrong command rejection, nonce and HTML binding, expiry, symlink rejection, headless success and rollback on invalid proof. Home PowerShell observer syntax parsed. Actual Debian replacement startup needs a new controlled root-authorized trial, and live Admin/SSH pairing remains pending. The canonical staged V3 bundle has not been changed. No policy, lease, production job delivery or host security settings changed.
+
+## Actual production viewer and durable recovery, 20:34 PKT December 24
+
+The signed root setup installed only the reviewed private recovery modules and
+dedicated service. The first grant caught a Type=simple listener-start race
+(connection refused; grant rolled back, only dedicated host key retained).
+The signed resume waited for an actual SSH protocol banner, validated the
+recovery-only baseline delta, enabled the independently rooted recovery
+listener on port 18822, and retained root/password/forwarding denial. A
+distinct passphrase-protected Home key has a 30-day approved LAN grant;
+private key and encrypted passphrase remain in ACL-protected storage on Home,
+never on Debian. Physical host fingerprint verified and actual mr-admin
+login succeeded on port 18822. Service active and enabled; reboot persistence
+still awaits a future authorized reboot check. No remote root access.
+
+The headless viewer trial then delivered actual signed exact HTML proof for
+nonce dce1a0838317cefb and activated successfully. Browser gateway PID1347552,
+versioned bundle and measured mTLS HTML SHA256 4e00626c153d23fdbd479c9232a9b9830c0f8b71bdc1e14507baa1bfc8cf7cbd;
+all three referenced frontend assets returned HTTP200 with the reviewed
+manifest hashes. Batch PID794 and control PID593311 remained unchanged;
+public portal HTTP200. Native and paired Admin controls are not yet activated.
+
+Actual legacy enrollment broker status: registered, same Worker
+0bc2bfc750b3b857d130a51e66597a65; read-only lease request returns
+lease_unavailable. Thus check-in remains unconfirmed; the viewer transition
+does not manufacture a fresh lease or dispatch claim.
+
+The source recovery readiness fix adds a bounded wait for the exact SSH
+banner and retains fail-closed deadline, wrong banner and rollback behavior.
+Six recovery tests passed. The live runtime module is the reviewed original
+with the boot-time grant startup adapter; the new source fix must be included
+in a future verified release.

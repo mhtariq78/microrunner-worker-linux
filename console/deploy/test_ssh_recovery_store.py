@@ -1,5 +1,7 @@
 import os,stat,subprocess,tempfile,time,unittest
 from pathlib import Path
+from unittest.mock import patch,MagicMock
+import ssh_recovery_store as a
 from ssh_recovery_store import RecoveryStore,id_for
 from local_ssh_recovery import ssh_public
 
@@ -58,4 +60,18 @@ class Recovery(unittest.TestCase):
             with self.assertRaises(ValueError):f.store.revoke(id_for(k))
             self.assertTrue(f.running)
 
+class ListenerStartup(unittest.TestCase):
+    def test_active_before_bind_retries_once_without_restart(self):
+        conn=MagicMock();conn.__enter__.return_value.recv.return_value=b"SSH-2.0-OpenSSH"
+        with patch.object(a,"trusted_executable",return_value="/usr/bin/systemctl"),patch.object(a,"production_active",return_value=True),patch.object(a.socket,"create_connection",side_effect=[ConnectionRefusedError(),conn]) as connect,patch.object(a.time,"sleep"),patch.object(a.subprocess,"run") as start:
+            a.production_start("192.168.18.16")
+            self.assertEqual(connect.call_count,2)
+            start.assert_not_called()
+    def test_listener_deadline_fails_closed(self):
+        with patch.object(a,"trusted_executable",return_value="/usr/bin/systemctl"),patch.object(a,"production_active",return_value=True),patch.object(a.socket,"create_connection",side_effect=ConnectionRefusedError()),patch.object(a.time,"monotonic",side_effect=[0,11]):
+            with self.assertRaisesRegex(RuntimeError,"startup deadline"):a.production_start("192.168.18.16")
+    def test_unexpected_banner_not_accepted(self):
+        conn=MagicMock();conn.__enter__.return_value.recv.return_value=b"other service"
+        with patch.object(a,"trusted_executable",return_value="/usr/bin/systemctl"),patch.object(a,"production_active",return_value=True),patch.object(a.socket,"create_connection",return_value=conn):
+            with self.assertRaisesRegex(RuntimeError,"did not answer"):a.production_start("192.168.18.16")
 if __name__=="__main__":unittest.main()

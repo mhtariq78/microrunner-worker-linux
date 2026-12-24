@@ -54,10 +54,19 @@ def production_validate(path):
 def production_start(address):
     control=trusted_executable(SYSTEMCTL)
     if not production_active():subprocess.run([control,"start",UNIT],check=True,timeout=15,stdout=subprocess.DEVNULL)
-    if not production_active():raise RuntimeError("Dedicated SSH service not active")
-    with socket.create_connection((address,PORT),timeout=3) as conn:
-        conn.settimeout(3)
-        if not conn.recv(256).startswith(b"SSH-2.0-"):raise RuntimeError("Dedicated SSH listener did not answer")
+    # Type=simple can be active before sshd binds. Wait for the exact
+    # listener banner, without restarting repeatedly or opening another port.
+    deadline=time.monotonic()+10
+    while True:
+        if not production_active():raise RuntimeError("Dedicated SSH service not active")
+        try:
+            with socket.create_connection((address,PORT),timeout=2) as conn:
+                conn.settimeout(2)
+                if not conn.recv(256).startswith(b"SSH-2.0-"):raise RuntimeError("Dedicated SSH listener did not answer")
+            return
+        except ConnectionRefusedError:
+            if time.monotonic()>=deadline:raise RuntimeError("Dedicated SSH listener startup deadline exceeded")
+            time.sleep(0.2)
 
 def production_stop():
     subprocess.run([trusted_executable(SYSTEMCTL),"stop",UNIT],check=True,timeout=15,stdout=subprocess.DEVNULL)
