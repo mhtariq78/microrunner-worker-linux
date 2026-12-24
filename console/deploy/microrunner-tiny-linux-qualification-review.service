@@ -1,0 +1,39 @@
+[Unit]
+Description=MicroRunner Tiny Linux 128 MiB local qualification review
+Documentation=https://www.qemu.org/docs/master/system/security.html
+ConditionPathExists=/var/lib/microrunner/virtualization/images/tiny-core-17-x86/vmlinuz
+ConditionPathExists=/var/lib/microrunner/virtualization/images/tiny-core-17-x86/core.gz
+
+[Service]
+Type=oneshot
+User=mr-virtualization
+Group=mr-virtualization
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/microrunner/tiny-linux-kvm-qualification.py --qualify-local --memory-mib 128
+TimeoutStartSec=85s
+TimeoutStopSec=5s
+KillMode=control-group
+SendSIGKILL=yes
+MemoryMax=384M
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=64
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/microrunner/virtualization/run
+StandardOutput=journal
+StandardError=journal
