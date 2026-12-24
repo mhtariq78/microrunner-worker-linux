@@ -70,3 +70,6 @@ unprivileged account cannot open it; QEMU system binary is absent. No package
 or permission alteration was made. A real KVM boot remains pending the dedicated
 Debian runtime and compatible trusted QEMU. Synthetic lifecycle tests are
 explicitly not guest execution.
+## Actual Home VMware virtualization baseline, December 24
+
+Read-only checks of the existing Debian VM showed 2 GiB RAM, 2 vCPUs, no configured vhv.enable entry, VMware Workstation 17.0.0 build 20800274, monitor mode ULM, Hyper-V detected, and WHP in the VMware log. Windows HypervisorPresent=True and VirtualizationBasedSecurityStatus=2 (running). The Debian root console verified /dev/kvm absent and qemu-system-x86_64 absent. More RAM alone does not expose nested virtualization. Do not disable security or WSL2 or reboot the existing Home host merely for this test. Seek a separate authorized KVM-capable lab for the actual pinned offline boot; keep Static Hosting and the live Worker unchanged. No host settings changed.
